@@ -55,7 +55,14 @@ const demo = demoMeeting();
 assert.deepEqual(matchReply(demo, 'this sounds expensive'), { source: 'objection', text: 'Under 1 closed deal a year pays for it', ref: 'o1' });
 assert.equal(matchReply(demo, 'So how do you make money?')?.source, 'faq');
 assert.equal(matchReply(demo, "what's your budget situation look like")?.source, 'note');
-assert.equal(matchReply(demo, "what's your budget situation look like", new Set(['n2'])), null, 'a note is suggested once');
+assert.equal(matchReply(demo, "what's your budget situation look like", { usedNoteIds: new Set(['n2']) }), null, 'a note is suggested once');
+
+// With Claude on, notes are never keyword-matched: "first ten customers" is not "privacy-first tools".
+const customers = 'How do you plan to get your first ten paying customers?';
+assert.notEqual(matchReply(demo, customers, { notes: false })?.ref, 'n3', 'privacy-first note must not match');
+assert.equal(matchReply(demo, customers, { notes: false }), null);
+assert.equal(matchReply(demo, 'this sounds expensive', { notes: false })?.source, 'objection', 'objections stay instant with Claude on');
+assert.equal(matchReply(demo, 'So how do you make money?', { notes: false })?.source, 'faq', 'FAQ stays instant with Claude on');
 assert.equal(matchReply(demo, 'interesting, tell me more'), null);
 assert.equal(clampWords('one two three four five six seven eight nine ten eleven twelve thirteen,'), 'one two three four five six seven eight nine ten eleven twelve');
 

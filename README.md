@@ -29,8 +29,10 @@ Every time the client speaks, Closer picks the reply in this order:
 
 1. **Objection:** they push back ("too expensive", "we already use Gong"), so it shows your counter.
 2. **FAQ:** they ask a question you prepared for, so it shows your answer.
-3. **Note:** the topic matches one of your pre-call notes, so the note gets worked into the reply.
-4. **Claude:** otherwise Claude writes a short, natural reply based on your goal and pitch points. In demo mode (no Claude key) it shows "Keep going".
+3. **Note:** the client is on the topic of one of your pre-call notes, so the note gets worked into the reply. Claude decides whether a note really fits, so a shared word isn't enough.
+4. **Claude:** otherwise Claude writes a short, natural reply based on your goal and pitch points.
+
+Objection counters and FAQ answers show instantly. Claude then checks the same line and can swap in a better reply. In demo mode (no Claude key) the playbook is matched by keywords, notes included, and anything else shows "Keep going".
 
 Before the client says anything, the lens shows "Listening...".
 
@@ -65,7 +67,7 @@ In the background Closer still tracks which pitch points you made, which notes y
 ```
 
 - **One glance:** the lens only ever shows what they said and what to say back. Every action is one tap.
-- **Fast:** objection counters and FAQ answers show instantly from your own playbook. Claude only writes a reply when nothing in the playbook fits.
+- **Fast:** objection counters and FAQ answers show instantly from your own playbook. Claude refines the reply a moment later.
 - **Private:** audio is never stored. Only text is kept, on your own server. API keys never ship inside the app.
 - **Safe:** nothing is sent without you. The follow-up waits for your approval.
 

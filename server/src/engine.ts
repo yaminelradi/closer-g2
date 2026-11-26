@@ -156,24 +156,32 @@ function respondTo(m: Meeting, s: Session, lineIndex: number) {
   const seq = ++r.replySeq;
   const line = s.transcript[lineIndex];
   const usedNotes = new Set(s.replyHistory.filter((x) => x.source === 'note' && x.ref).map((x) => x.ref!));
-  const hit = matchReply(m, line.text, usedNotes);
 
-  // Objection counters and FAQ answers are the user's own words: show them as written, instantly.
-  if (hit && hit.source !== 'note') return setReply(s, lineIndex, hit.source, hit.text, hit.ref);
-
+  // Demo mode: the keyword playbook is all we have, notes included.
   if (!hasClaude()) {
+    const hit = matchReply(m, line.text, { notes: true, usedNoteIds: usedNotes });
     if (hit) return setReply(s, lineIndex, hit.source, hit.text, hit.ref);
     return setReply(s, lineIndex, 'fallback', FALLBACK_SAY);
   }
 
-  // Claude writes a natural reply. A matching note shows right away and Claude works it in.
+  // Claude on: objection counters and FAQ answers are the user's own words, so they show
+  // instantly. Notes are never keyword-matched here; Claude decides if one truly fits.
+  const hit = matchReply(m, line.text, { notes: false });
   if (hit) setReply(s, lineIndex, hit.source, hit.text, hit.ref);
   else s.reply = null; // lens shows "SAY: ..." while Claude writes
+
   void (async () => {
     try {
-      const text = await claudeReply(m, s, lineIndex, hit);
+      const out = await claudeReply(m, s, lineIndex, hit, usedNotes);
       if (seq !== r.replySeq || s.status !== 'live') return; // client spoke again or call ended
-      setReply(s, lineIndex, hit ? 'note' : 'claude', text || hit?.text || FALLBACK_SAY, hit?.ref);
+      if (hit && out.keepPlaybook) {
+        // The user's own counter / answer fits: leave it on screen.
+      } else if (!out.say) {
+        if (!s.reply) setReply(s, lineIndex, 'fallback', FALLBACK_SAY);
+      } else if (out.say !== s.reply?.text) {
+        // Claude's reply for this same line replaces the instant keyword one.
+        setReply(s, lineIndex, out.noteId ? 'note' : 'claude', out.say, out.noteId);
+      }
     } catch (e) {
       log('reply error', String(e));
       if (seq === r.replySeq && !s.reply) setReply(s, lineIndex, 'fallback', FALLBACK_SAY);
@@ -183,7 +191,9 @@ function respondTo(m: Meeting, s: Session, lineIndex: number) {
 }
 
 interface ClaudeSayReply {
+  keep_playbook?: boolean;
   say?: string;
+  note_id?: string | null;
   covered_points?: string[];
   notes_brought_up?: string[];
 }
@@ -193,22 +203,31 @@ const SAY_SYSTEM = `You are Closer, a live wingman for sales calls and pitches. 
 "me" is the user, "them" is the client, "?" is unknown (usually the client).
 
 Return ONLY a JSON object:
-{"say": "...", "covered_points": [ids], "notes_brought_up": [ids]}
+{"keep_playbook": true|false, "say": "...", "note_id": id or null, "covered_points": [ids], "notes_brought_up": [ids]}
 
 Rules for "say":
-- A natural reply to the client's LATEST line, in the user's voice, that moves toward the meeting goal.
-- Use the pitch points and meeting info. Don't invent numbers, features or promises.
-- If a NOTE TO WORK IN is given, work it into the reply naturally.
+- Answer ONLY the line under CLIENT JUST SAID. Earlier lines are context; never answer an earlier question again.
+- A natural reply in the user's voice that moves toward the meeting goal.
+- Only state facts found in the pitch points, objection counters, FAQ or meeting info. Don't invent numbers, features, technical details or promises.
+- If a PLAYBOOK REPLY is shown, it is the user's own prepared answer to this exact line. If it answers what the client just said, set keep_playbook to true (say can then be empty). Set it to false only if it clearly misses the point, and write a better reply. Without a PLAYBOOK REPLY, keep_playbook is false.
+- Pre-call notes: use one only if it truly fits what the client is talking about right now. A shared word is not enough (e.g. "first ten customers" has nothing to do with "privacy-first tools"). If you use one, work it in naturally and set note_id to its id. Otherwise note_id is null. Never use a note marked (already suggested).
 - If they asked something the playbook can't answer: "Good question, I'll follow up on <topic>".
 - ${MAX_SAY_WORDS} words max. Plain words, no emojis, no quotes, no lead-in like "Say:".
 
 covered_points: ids of pitch points the user ("me") has clearly made anywhere in the transcript.
 notes_brought_up: ids of pre-call notes the user ("me") has clearly brought up.`;
 
-async function claudeReply(m: Meeting, s: Session, lineIndex: number, note: ReplyHit | null): Promise<string> {
-  const start = Math.max(0, lineIndex - 13);
+async function claudeReply(
+  m: Meeting,
+  s: Session,
+  lineIndex: number,
+  shown: ReplyHit | null,
+  usedNotes: ReadonlySet<string>,
+): Promise<{ say: string; noteId?: string; keepPlaybook: boolean }> {
+  const line = s.transcript[lineIndex];
+  const start = Math.max(0, lineIndex - 12);
   const transcript = s.transcript
-    .slice(start, lineIndex + 1)
+    .slice(start, lineIndex)
     .map((l) => `${l.speaker}: ${l.text}`)
     .join('\n');
   const user = `MEETING: ${m.title}
@@ -218,14 +237,20 @@ GOAL: ${m.goal}
 PITCH POINTS:
 ${m.points.map((p) => `${p.id}${p.must ? ' (must-say)' : ''}: ${p.text}`).join('\n') || '(none)'}
 
+OBJECTIONS (trigger => the user's prepared counter; also facts you can use):
+${m.objections.map((o) => `${o.id}: ${o.trigger} => ${o.response}`).join('\n') || '(none)'}
+
 FAQ:
 ${m.faq.map((f) => `${f.id}: ${f.q} => ${f.a}`).join('\n') || '(none)'}
 
 PRE-CALL NOTES:
-${m.notes.map((n) => `${n.id}: ${n.text}`).join('\n') || '(none)'}
-${note ? `\nNOTE TO WORK IN: ${note.text}\n` : ''}
-TRANSCRIPT (last line is the one to answer):
-${transcript}`;
+${m.notes.map((n) => `${n.id}${usedNotes.has(n.id) ? ' (already suggested)' : ''}: ${n.text}`).join('\n') || '(none)'}
+${shown ? `\nPLAYBOOK REPLY (${shown.source === 'objection' ? 'objection counter' : 'FAQ answer'}, already on screen): ${shown.text}\n` : ''}
+EARLIER IN THE CALL (context only):
+${transcript || '(nothing yet)'}
+
+CLIENT JUST SAID (answer this):
+${line.text}`;
 
   const reply = await askClaudeJson<ClaudeSayReply>({
     model: config.liveModel,
@@ -242,7 +267,12 @@ ${transcript}`;
   for (const id of reply.notes_brought_up || []) {
     if (noteIds.has(id) && !s.surfacedNoteIds.includes(id)) s.surfacedNoteIds.push(id);
   }
-  return clampWords(String(reply.say || '').replace(/^["']|["']$/g, ''));
+  const noteId = reply.note_id && noteIds.has(reply.note_id) && !usedNotes.has(reply.note_id) ? reply.note_id : undefined;
+  return {
+    say: clampWords(String(reply.say || '').replace(/^["']|["']$/g, '')),
+    noteId,
+    keepPlaybook: Boolean(shown && reply.keep_playbook),
+  };
 }
 
 // ---------- compact view for the glasses ----------

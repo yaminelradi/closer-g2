@@ -8,7 +8,7 @@ Hackathon entry for Heads Up (Even Realities G2). Deadline: Nov 29 2026, 23:59 D
 
 ## Live screen
 - During a call the lens shows only: header = timer (`2:13`), body = `THEM:` last client line (`them` or `?`, max 2 lines) + `SAY:` one suggested reply (max 12 words, max 3 lines), footer = `Tap: flag | Double: end`. Before the client speaks the body is `Listening...`.
-- Reply priority per client line (`respondTo` in `engine.ts`): objection counter > FAQ answer > matching pre-call note (Claude works it in) > Claude reply from goal + pitch points. Demo mode (no Claude key): playbook matches only, else `Keep going`.
+- Reply per client line (`respondTo` in `engine.ts`). Claude on: objection counter or FAQ answer shows instantly by keyword, then Claude is always asked; it decides if a pre-call note truly fits (`note_id`) and its reply replaces the instant one for the same line. Notes are never keyword-matched with Claude on (too loose: "first ten customers" hit "privacy-first tools"). Demo mode (no Claude key): keyword objection > FAQ > note, else `Keep going`.
 - SAY stays until the client says something new. No expiry, no timers, no reminder/pace/next-point cues.
 - Points covered, notes brought up, objections handled and talk ratio are tracked silently and land in `followup.report`. The glasses after-screen shows 3 summary lines + `Click: approve follow-up`. The prep page shows the full report and mirrors the THEM/SAY lens live.
 
