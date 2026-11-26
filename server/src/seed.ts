@@ -11,7 +11,7 @@ export function demoMeeting(): Meeting {
     durationMin: 10,
     createdAt: Date.now(),
     points: [
-      { id: 'p1', text: 'Problem: you lose deals mid-call when you blank', must: true },
+      { id: 'p1', text: 'Problem: you blank mid-call and lose the deal', must: true },
       { id: 'p2', text: 'Live cues on G2: points, objections, answers', must: true },
       { id: 'p3', text: 'Pre-call notes pop up when the topic comes up', must: false },
       { id: 'p4', text: 'One tap follow-up email after the call', must: true },

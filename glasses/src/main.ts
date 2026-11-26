@@ -23,7 +23,14 @@ document.getElementById('prep-url')!.textContent = `${SERVER}/`;
 // ---------- formatting ----------
 
 const mmss = (sec: number) => `${Math.floor(sec / 60)}:${String(Math.max(0, sec) % 60).padStart(2, '0')}`;
-const short = (s: string, n: number) => (s.length > n ? s.slice(0, n - 3).trimEnd() + '...' : s);
+// Clip to n chars at a word boundary; only hard-cut if a single word is longer than the line.
+const short = (s: string, n: number) => {
+  if (s.length <= n) return s;
+  const cut = s.slice(0, n - 3);
+  const space = cut.lastIndexOf(' ');
+  const clipped = space > 0 ? cut.slice(0, space) : cut;
+  return clipped.replace(/[\s,;:.\-–—]+$/, '') + '...';
+};
 
 const CUE_LABEL: Record<NonNullable<Glance['cue']>['type'], string> = {
   objection: 'OBJECTION',
