@@ -12,7 +12,7 @@ export function demoMeeting(): Meeting {
     createdAt: Date.now(),
     points: [
       { id: 'p1', text: 'Problem: you blank mid-call and lose the deal', must: true },
-      { id: 'p2', text: 'Live cues on G2: points, objections, answers', must: true },
+      { id: 'p2', text: 'Live on G2: what they said, what to say back', must: true },
       { id: 'p3', text: 'Pre-call notes pop up when the topic comes up', must: false },
       { id: 'p4', text: 'One tap follow-up email after the call', must: true },
       { id: 'p5', text: 'Market: every sales team, Gong hit a $7B valuation', must: false },
