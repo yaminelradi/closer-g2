@@ -7,8 +7,8 @@ Hackathon entry for Heads Up (Even Realities G2). Deadline: Nov 29 2026, 23:59 D
 - `glasses/` Vite + TypeScript Even Hub app. `src/display.ts` wraps the SDK (and a browser preview fallback), `src/main.ts` is the screen state machine, `src/api.ts` calls the server.
 
 ## Live screen
-- During a call the lens shows only: header = timer (`2:13`), body = `THEM:` last client line (`them` or `?`, max 2 lines) + `SAY:` one suggested reply (max 12 words, max 3 lines), footer = `Tap: flag | Double: end`. Before the client speaks the body is `Listening...`.
-- Reply per client line (`respondTo` in `engine.ts`). Claude on: objection counter or FAQ answer shows instantly by keyword, then Claude is always asked; it decides if a pre-call note truly fits (`note_id`) and its reply replaces the instant one for the same line. Notes are never keyword-matched with Claude on (too loose: "first ten customers" hit "privacy-first tools"). Demo mode (no Claude key): keyword objection > FAQ > note, else `Keep going`.
+- During a call the lens shows only: header = timer (`2:13`), body = `THEM:` last client line (`them` or `?`, max 2 lines) + `SAY:` one suggested reply (one sentence, max 12 words / 88 chars via `fitSay` in `reply.ts`, max 2 lines; lens layout in `glasses/src/text.ts`), footer = `Tap: flag | Double: end`. Before the client speaks the body is `Listening...`.
+- Reply per client line (`respondTo` in `engine.ts`). Claude on: objection counter or FAQ answer shows instantly by keyword, then Claude is always asked. It states what the client really asks (`client_asks`) and whether the instant reply answers that (`playbook_answers_it`); if not, its reply replaces the instant one (`decideReply` in `reply.ts`). It also decides if a pre-call note truly fits (`note_id`). Notes are never keyword-matched with Claude on (too loose: "first ten customers" hit "privacy-first tools"). Demo mode (no Claude key): keyword objection > FAQ > note, else `Keep going`.
 - SAY stays until the client says something new. No expiry, no timers, no reminder/pace/next-point cues.
 - Points covered, notes brought up, objections handled and talk ratio are tracked silently and land in `followup.report`. The glasses after-screen shows 3 summary lines + `Click: approve follow-up`. The prep page shows the full report and mirrors the THEM/SAY lens live.
 
@@ -27,5 +27,5 @@ Hackathon entry for Heads Up (Even Realities G2). Deadline: Nov 29 2026, 23:59 D
 
 ## Next steps
 1. Run in the simulator, check text fits on the real lens font, tune lengths in `glasses/src/main.ts`.
-2. Add keys to `server/.env`, test a real spoken call. Tune `SILENCE_RMS` in `server/src/stt.ts` if speech is missed or silence gets sent.
+2. Add keys to `server/.env`, test a real spoken call. Speech detection in `server/src/stt.ts` uses an adaptive noise floor (10th percentile of the last 10 s, calibrated on the first 2 s; speech = 3x floor). Set `MIC_DEBUG=1` to log mic level per second; dropped audio is always logged with the reason (`[mic] DROP`).
 3. Record the demo video, push to GitHub, submit.

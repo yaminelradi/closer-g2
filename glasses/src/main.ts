@@ -1,5 +1,6 @@
 import { api, SERVER, type Brief, type Glance, type MeetingItem } from './api';
 import { EvenDisplay, WebPreviewDisplay, type Display, type Input, type MicRole, type Screen } from './display';
+import { LENS_WIDTH, liveBodyText, short } from './text';
 
 type State =
   | { name: 'loading' }
@@ -23,44 +24,8 @@ document.getElementById('prep-url')!.textContent = `${SERVER}/`;
 // ---------- formatting ----------
 
 const mmss = (sec: number) => `${Math.floor(sec / 60)}:${String(Math.max(0, sec) % 60).padStart(2, '0')}`;
-// Clip to n chars at a word boundary; only hard-cut if a single word is longer than the line.
-const short = (s: string, n: number) => {
-  if (s.length <= n) return s;
-  const cut = s.slice(0, n - 3);
-  const space = cut.lastIndexOf(' ');
-  const clipped = space > 0 ? cut.slice(0, space) : cut;
-  return clipped.replace(/[\s,;:.\-–—]+$/, '') + '...';
-};
-
-// Word-wrap into at most `maxLines` lines of `width` chars; the last line is clipped with "...".
-const wrap = (text: string, width: number, maxLines: number) => {
-  const lines: string[] = [];
-  let line = '';
-  const words = text.trim().split(/\s+/);
-  for (let i = 0; i < words.length; i++) {
-    const next = line ? `${line} ${words[i]}` : words[i];
-    if (next.length <= width) {
-      line = next;
-      continue;
-    }
-    if (lines.length === maxLines - 1) return [...lines, short(`${line} ${words.slice(i).join(' ')}`.trim(), width)];
-    if (line) lines.push(line);
-    line = words[i].length > width ? short(words[i], width) : words[i];
-  }
-  if (line) lines.push(line);
-  return lines;
-};
-
-// Live lens: what the client just said, and what to say back. Nothing else.
-const LENS_WIDTH = 54; // chars per body line on the 576 px lens font
 const LIVE_FOOTER = 'Tap: flag   |   Double: end';
-
-function liveBody(g: Glance) {
-  if (!g.them) return '\n\nListening...';
-  const them = wrap(`THEM: ${g.them}`, LENS_WIDTH, 2);
-  const say = wrap(`SAY: ${g.say ?? '...'}`, LENS_WIDTH, 3);
-  return [...them, '', ...say].join('\n');
-}
+const liveBody = (g: Glance) => liveBodyText(g.them, g.say);
 
 function screenFor(s: State): Screen {
   switch (s.name) {
@@ -154,8 +119,9 @@ async function startCall(meetingId: string) {
 
 async function endCall(sessionId: string) {
   stopPolling();
-  flushAudio(sessionId);
   await display.stopMic();
+  flushAudio(sessionId);
+  await audioChain; // last words must reach the server before it closes the call
   await api.end(sessionId);
   await go({ name: 'ending', sessionId });
   // Wait for the follow-up to be written.

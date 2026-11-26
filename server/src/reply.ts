@@ -5,7 +5,38 @@ import { looksLikeQuestion, overlap, strongHits, triggerHit } from './match.js';
 import type { Meeting, ReplySource } from './types.js';
 
 export const MAX_SAY_WORDS = 12;
+/** "SAY: " + this many chars fits on 2 lens lines of ~54 chars after word wrap. */
+export const MAX_SAY_CHARS = 88;
 export const FALLBACK_SAY = 'Keep going';
+
+// Words a reply should never end on ("...what to", "...and the").
+const DANGLING = new Set(
+  'a an the to of and or but so for with in on at by from as that what which who your our my their its is are was be if than then'.split(' '),
+);
+
+/**
+ * Fit a reply on the lens: max 12 words and 88 chars, never cut mid-thought.
+ * Over the limit, it keeps the longest complete sentence that fits, else ends at a
+ * clause break, else at a word boundary, and drops dangling words like "to" or "the".
+ */
+export function fitSay(text: string, maxWords = MAX_SAY_WORDS, maxChars = MAX_SAY_CHARS): string {
+  const all = text.trim().replace(/\s+/g, ' ').split(' ').filter(Boolean);
+  if (all.length <= maxWords && all.join(' ').length <= maxChars) return all.join(' ');
+  const words: string[] = [];
+  for (const w of all) {
+    if (words.length >= maxWords || [...words, w].join(' ').length > maxChars) break;
+    words.push(w);
+  }
+  const endAt = (re: RegExp) => {
+    for (let i = words.length - 1; i >= 3; i--) if (re.test(words[i])) return i + 1;
+    return 0;
+  };
+  let cut = endAt(/[.!?]["')]*$/); // a whole sentence
+  if (!cut) cut = endAt(/[,;:]$/); // a clause
+  let out = words.slice(0, cut || words.length);
+  while (out.length > 3 && DANGLING.has(out[out.length - 1].toLowerCase().replace(/[^a-z']/g, ''))) out.pop();
+  return out.join(' ').replace(/[\s,;:\-–—]+$/, '');
+}
 
 export interface ReplyHit {
   source: Exclude<ReplySource, 'claude' | 'fallback'>;
@@ -13,7 +44,7 @@ export interface ReplyHit {
   ref: string;
 }
 
-/** Cut to at most `n` words and drop dangling punctuation. */
+/** Cut to at most `n` words and drop dangling punctuation. Prefer fitSay for lens text. */
 export function clampWords(text: string, n = MAX_SAY_WORDS): string {
   const w = text.trim().split(/\s+/).filter(Boolean);
   if (w.length <= n) return w.join(' ');
@@ -46,4 +77,21 @@ export function matchReply(m: Meeting, text: string, opts: MatchOptions = {}): R
     }
   }
   return null;
+}
+
+/** What Claude said about the client's line (see SAY_SYSTEM in engine.ts). */
+export interface ClaudeVerdict {
+  /** Does the instant playbook reply directly answer what the client just asked? */
+  playbookAnswersIt: boolean;
+  say: string;
+}
+
+/**
+ * Keep the instant playbook reply only when Claude confirms it directly answers the
+ * client's question; otherwise show Claude's reply. Fall back only if nothing is on screen.
+ */
+export function decideReply(shown: ReplyHit | null, v: ClaudeVerdict): 'keep' | 'replace' | 'fallback' {
+  if (shown && v.playbookAnswersIt) return 'keep';
+  if (v.say) return 'replace';
+  return shown ? 'keep' : 'fallback';
 }

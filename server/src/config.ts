@@ -9,6 +9,8 @@ export const config = {
   // Who mic audio with speakerRole "unknown" belongs to. Real G2 tags self/other;
   // the simulator sends "unknown", so set "me" to test speaking as the wearer.
   micUnknownAs: parseMicUnknownAs(process.env.MIC_UNKNOWN_AS),
+  // Log mic level once per second of audio (drops are always logged).
+  micDebug: ['1', 'true', 'yes'].includes((process.env.MIC_DEBUG || '').trim().toLowerCase()),
 };
 
 function parseMicUnknownAs(v: string | undefined): 'me' | 'them' {
