@@ -12,20 +12,31 @@ Meeting-prep tools help you *before* a call. The moment you actually lose deals 
 
 **Before the call:** on the prep page you write your pitch points (mark the must-say ones), your counters to likely objections, answers to likely questions, and personal notes like "mention our Dubai client" or "ask about their Q1 budget". On the glasses you pick the meeting and read a 10-second brief.
 
-**During the call** Closer listens through the G2 mic, and the lens shows one thing at a time:
+**During the call** Closer listens through the G2 mic, and the lens shows only two things:
 
-| Cue | When |
-| --- | --- |
-| **NEXT POINT** | Your next pitch point. Points tick off by themselves as you make them. |
-| **OBJECTION** | They push back ("too expensive", "we already use Gong"). Your counter shows up. |
-| **ANSWER** | They ask a question. The answer from your notes shows up. |
-| **YOUR NOTE** | The conversation reaches a topic you wrote a note about. |
-| **REMINDER** | You're 60% through and still haven't made a must-say point. |
-| **PACE** | You're doing most of the talking. |
+```
+2:13
+THEM: Honestly this sounds expensive for a team our size
 
-The header always shows the time, how many points you've covered, and how much of the talking you're doing.
+SAY: Under 1 closed deal a year pays for it
+                                  Tap: flag   |   Double: end
+```
 
-**After the call:** one tap gives you a 3-line summary on the lens. Approve with a tap, and the follow-up email, next steps and deal notes are waiting on the prep page.
+- **THEM:** the last thing the client said.
+- **SAY:** one short reply (12 words max), written for that line. It stays up until the client says something new.
+
+Every time the client speaks, Closer picks the reply in this order:
+
+1. **Objection:** they push back ("too expensive", "we already use Gong"), so it shows your counter.
+2. **FAQ:** they ask a question you prepared for, so it shows your answer.
+3. **Note:** the topic matches one of your pre-call notes, so the note gets worked into the reply.
+4. **Claude:** otherwise Claude writes a short, natural reply based on your goal and pitch points. In demo mode (no Claude key) it shows "Keep going".
+
+Before the client says anything, the lens shows "Listening...".
+
+In the background Closer still tracks which pitch points you made, which notes you brought up, which objections came up, and how much of the talking you did. None of it shows up on the lens.
+
+**After the call:** the lens shows a 3-line summary. One click approves the follow-up email. The prep page has the full report: pitch points covered and missed, notes brought up and missed, objections handled, your share of the talking, flagged moments, next steps, deal notes and the email.
 
 ### Controls (temple touchpad or R1 ring)
 
@@ -33,7 +44,7 @@ The header always shows the time, how many points you've covered, and how much o
 | --- | --- | --- | --- |
 | Meeting list | Open brief | | Move |
 | Brief | Start call | Back | |
-| Live | Flag this moment | End call (asks to confirm) | Clear the cue |
+| Live | Flag this moment | End call (asks to confirm) | |
 | After | Approve follow-up | Close | |
 
 ## How it works
@@ -45,16 +56,16 @@ The header always shows the time, how many points you've covered, and how much o
  glasses/  Even Hub web app ──400 ms audio──▶  server/  Node + Express
    576×288 lens UI         ◀──1 s poll────────    ├─ cuts audio at pauses, skips silence
    touchpad / ring input                          ├─ Whisper speech-to-text (Groq or OpenAI)
-                                                  ├─ instant keyword match for objections
-                                                  ├─ Claude: covered points, cue, notes
-                                                  ├─ timers: missed points, leftover notes, pace
-                                                  └─ Claude: summary + follow-up email
+                                                  ├─ per client line: objection > FAQ > note match
+                                                  ├─ Claude: one short SAY reply when needed
+                                                  ├─ background: points, notes, objections, talk time
+                                                  └─ Claude: summary, report + follow-up email
                                                         ▲
                                      prep page (server/public) ── meetings, live view, follow-up
 ```
 
-- **Read and write:** every cue is one glance, every action is one tap.
-- **Fast:** objection triggers fire instantly from keywords. Claude refines with context a moment later.
+- **One glance:** the lens only ever shows what they said and what to say back. Every action is one tap.
+- **Fast:** objection counters and FAQ answers show instantly from your own playbook. Claude only writes a reply when nothing in the playbook fits.
 - **Private:** audio is never stored. Only text is kept, on your own server. API keys never ship inside the app.
 - **Safe:** nothing is sent without you. The follow-up waits for your approval.
 
@@ -74,10 +85,10 @@ npm run sim         # terminal 3: opens the app in the G2 simulator
 
 **Keys** (in `server/.env`):
 
-- `ANTHROPIC_API_KEY`: Claude, for live cues and the follow-up.
+- `ANTHROPIC_API_KEY`: Claude, for live SAY replies and the follow-up.
 - `STT_API_KEY`: speech-to-text. Groq is free (`whisper-large-v3-turbo`). OpenAI works too, see `.env.example`.
 
-**No keys? Demo mode.** Without keys Closer still runs end to end: type lines into the live view on the prep page (as "Them" or "Me") and the cue engine uses keyword matching. A ready-made meeting ("Pitch: Closer to investors") is there on first start.
+**No keys? Demo mode.** Without keys Closer still runs end to end: type lines into the live view on the prep page (as "Them" or "Me"). Replies come from your objections, FAQ and notes, and "Keep going" when nothing matches. A ready-made meeting ("Pitch: Closer to investors") is there on first start.
 
 **On real G2:** run the two dev servers, then `evenhub qr --port 5173` and scan it in the Even app (dev mode). Add your computer's LAN address (for example `http://192.168.1.20:8787`) to the network whitelist in `glasses/app.json`. Package with `npm run pack`.
 

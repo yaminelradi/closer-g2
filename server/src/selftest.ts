@@ -2,6 +2,8 @@
 import assert from 'node:assert/strict';
 import { AudioChunker, SAMPLE_RATE, toWav } from './stt.js';
 import { overlap, strongHits, triggerHit } from './match.js';
+import { clampWords, matchReply } from './reply.js';
+import { demoMeeting } from './seed.js';
 
 function tone(ms: number, amp: number) {
   const n = (SAMPLE_RATE * ms) / 1000;
@@ -36,5 +38,14 @@ assert.ok(triggerHit('price|too expensive', 'Honestly this feels too expensive f
 assert.ok(!triggerHit('price', 'I prize this'));
 assert.ok(overlap('How do you make money?', 'so how do you guys make money') >= 0.5);
 assert.ok(strongHits('Ask about their Q1 budget', "what's the budget looking like").length >= 1);
+
+// Suggested reply priority: objection > FAQ > note > nothing
+const demo = demoMeeting();
+assert.deepEqual(matchReply(demo, 'this sounds expensive'), { source: 'objection', text: 'Under 1 closed deal a year pays for it', ref: 'o1' });
+assert.equal(matchReply(demo, 'So how do you make money?')?.source, 'faq');
+assert.equal(matchReply(demo, "what's your budget situation look like")?.source, 'note');
+assert.equal(matchReply(demo, "what's your budget situation look like", new Set(['n2'])), null, 'a note is suggested once');
+assert.equal(matchReply(demo, 'interesting, tell me more'), null);
+assert.equal(clampWords('one two three four five six seven eight nine ten eleven twelve thirteen,'), 'one two three four five six seven eight nine ten eleven twelve');
 
 console.log('selftest ok');

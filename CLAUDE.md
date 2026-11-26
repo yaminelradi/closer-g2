@@ -3,8 +3,14 @@
 Hackathon entry for Heads Up (Even Realities G2). Deadline: Nov 29 2026, 23:59 Dubai time. Submit on DoraHacks: public GitHub repo + demo video (max 3 min, simulator is fine) + short description. Track: AI Assistants & Work.
 
 ## Layout
-- `server/` Node + Express + TypeScript (run with tsx). Cue engine in `src/engine.ts`, audio chunking + Whisper in `src/stt.ts`, Claude calls in `src/claude.ts`, follow-up in `src/followup.ts`, JSON storage in `server/data/db.json`. Prep page is `server/public/index.html` (vanilla JS).
+- `server/` Node + Express + TypeScript (run with tsx). Live engine in `src/engine.ts`, playbook reply matching in `src/reply.ts`, audio chunking + Whisper in `src/stt.ts`, Claude calls in `src/claude.ts`, follow-up and after-call report in `src/followup.ts`, JSON storage in `server/data/db.json`. Prep page is `server/public/index.html` (vanilla JS).
 - `glasses/` Vite + TypeScript Even Hub app. `src/display.ts` wraps the SDK (and a browser preview fallback), `src/main.ts` is the screen state machine, `src/api.ts` calls the server.
+
+## Live screen
+- During a call the lens shows only: header = timer (`2:13`), body = `THEM:` last client line (`them` or `?`, max 2 lines) + `SAY:` one suggested reply (max 12 words, max 3 lines), footer = `Tap: flag | Double: end`. Before the client speaks the body is `Listening...`.
+- Reply priority per client line (`respondTo` in `engine.ts`): objection counter > FAQ answer > matching pre-call note (Claude works it in) > Claude reply from goal + pitch points. Demo mode (no Claude key): playbook matches only, else `Keep going`.
+- SAY stays until the client says something new. No expiry, no timers, no reminder/pace/next-point cues.
+- Points covered, notes brought up, objections handled and talk ratio are tracked silently and land in `followup.report`. The glasses after-screen shows 3 summary lines + `Click: approve follow-up`. The prep page shows the full report and mirrors the THEM/SAY lens live.
 
 ## Facts about the platform
 - Lens: 576x288, monochrome green, text brightness 0..4. Max 12 containers, max 8 text containers, one container must have `isEventCapture: 1`. Text container max 999 bytes.

@@ -3,7 +3,7 @@ import cors from 'cors';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { config, hasClaude, hasStt } from './config.js';
-import { addLine, dismissCue, endSession, flagMoment, glance, ingestAudio, startSession, tick } from './engine.js';
+import { addLine, endSession, flagMoment, glance, ingestAudio, startSession } from './engine.js';
 import { loadDb, meetings, newId, save, sessions } from './store.js';
 import type { Meeting, Speaker } from './types.js';
 
@@ -143,13 +143,6 @@ app.post('/api/sessions/:id/say', (req, res) => {
   res.json(glance(s));
 });
 
-app.post('/api/sessions/:id/dismiss', (req, res) => {
-  const s = sessionOr404(req, res);
-  if (!s) return;
-  dismissCue(s);
-  res.json(glance(s));
-});
-
 app.post('/api/sessions/:id/flag', (req, res) => {
   const s = sessionOr404(req, res);
   if (!s) return;
@@ -172,11 +165,9 @@ app.post('/api/sessions/:id/approve', (req, res) => {
   res.json(glance(s));
 });
 
-setInterval(tick, 1000);
-
 app.listen(config.port, '0.0.0.0', () => {
   console.log(`\n  Closer server on http://localhost:${config.port}`);
   console.log(`  Prep page:   http://localhost:${config.port}/`);
-  console.log(`  Claude: ${hasClaude() ? 'on' : 'off (demo mode: keyword cues)'}`);
+  console.log(`  Claude: ${hasClaude() ? 'on' : 'off (demo mode: playbook replies)'}`);
   console.log(`  Speech-to-text: ${hasStt() ? 'on' : 'off (type lines on the prep page)'}\n`);
 });

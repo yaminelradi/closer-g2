@@ -46,14 +46,17 @@
   .lens { background: #000; border: 1px solid var(--line); border-radius: var(--radius); padding: 16px 20px;
     font: 15px/1.35 var(--mono); color: var(--green); aspect-ratio: 2 / 1; max-width: 576px; display: flex; flex-direction: column; }
   .lens .hd, .lens .ft { opacity: .6; font-size: 13px; }
-  .lens .bd { flex: 1; display: flex; flex-direction: column; justify-content: center; font-size: 22px; white-space: pre-wrap; }
-  .lens .bd .lbl { font-size: 13px; opacity: .75; letter-spacing: .1em; }
+  .lens .bd { flex: 1; display: flex; flex-direction: column; justify-content: center; gap: 14px; font-size: 20px; }
+  .lens .bd .lbl { display: block; font-size: 12px; opacity: .65; letter-spacing: .12em; }
+  .lens .bd .them { opacity: .75; font-size: 17px; }
+  .lens .bd .listening { opacity: .7; text-align: center; }
   .grid-live { display: grid; grid-template-columns: 576px 1fr; gap: 20px; align-items: start; }
   .check { list-style: none; padding: 0; margin: 0; }
   .check li { padding: 3px 0; color: var(--dim); }
   .check li.done { color: var(--text); }
   .check li::before { content: "○ "; color: var(--dim); }
   .check li.done::before { content: "● "; color: var(--green); }
+  .stat { font: 28px/1.2 var(--mono); color: var(--green); }
   .transcript { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 10px 12px;
     height: 220px; overflow: auto; font: 13px/1.5 var(--mono); }
   .transcript .me { color: var(--green); }
@@ -142,10 +145,11 @@
           </div>
         </div>
         <div>
-          <h2>Pitch points</h2><ul class="check" id="l-points"></ul>
-          <h2>Your notes</h2><ul class="check" id="l-notes"></ul>
-          <h2>Cues shown</h2><div id="l-cues" class="muted"></div>
-          <div class="actions"><button id="dismiss-btn">Clear cue</button><button id="flag-btn">Flag moment</button><button class="danger" id="end-btn">End call</button></div>
+          <h2>Controls</h2>
+          <div class="actions" style="margin-top:0"><button id="flag-btn">Flag moment</button><button class="danger" id="end-btn">End call</button></div>
+          <p class="muted">The lens shows only what they just said and what to say back.
+          Pitch points, notes, objections and talk time are tracked in the background
+          and shown in the report after the call.</p>
         </div>
       </div>
     </div>
@@ -166,10 +170,17 @@
           <div class="actions"><button class="primary" id="copy-btn">Copy email</button><button id="approve-btn">Approve</button></div>
         </div>
         <div class="two">
-          <div class="card"><h3>Deal notes</h3><div id="a-crm"></div></div>
-          <div class="card"><h3>Pre-call notes</h3><div id="a-notes"></div></div>
+          <div class="card"><h3>Pitch points <span id="a-pts-n" class="muted"></span></h3><ul class="check" id="a-points"></ul></div>
+          <div class="card"><h3>Pre-call notes <span id="a-notes-n" class="muted"></span></h3><ul class="check" id="a-notes"></ul></div>
         </div>
-        <div class="card"><h3>Flagged moments</h3><div id="a-flags" class="muted"></div></div>
+        <div class="two">
+          <div class="card"><h3>Objections handled</h3><div id="a-obj"></div></div>
+          <div class="card"><h3>Your share of the talking</h3><div id="a-talk"></div></div>
+        </div>
+        <div class="two">
+          <div class="card"><h3>Flagged moments</h3><div id="a-flags" class="muted"></div></div>
+          <div class="card"><h3>Deal notes</h3><div id="a-crm"></div></div>
+        </div>
       </div>
     </div>
   </section>
@@ -287,24 +298,18 @@ async function openSession(id) {
   renderLists();
 }
 
-const LABEL = { objection: 'OBJECTION', answer: 'ANSWER', note: 'YOUR NOTE', missed: 'REMINDER', pace: 'PACE' };
-
 function renderSession(s) {
   const m = s.meeting || { points: [], notes: [] };
   if (s.status !== 'done') {
+    // Mirrors the glasses lens: timer, THEM, SAY.
     $('l-title').textContent = m.title;
-    const el = Math.floor((Date.now() - s.startedAt) / 1000);
-    const next = m.points.find((p) => !s.coveredPointIds.includes(p.id));
-    const { me, them } = s.talkMs;
-    const talk = me + them > 20000 ? `   YOU ${Math.round((me / (me + them)) * 100)}%` : '';
-    $('l-hd').textContent = `${mmss(el)} / ${mmss(m.durationMin * 60)}   PTS ${s.coveredPointIds.length}/${m.points.length}${talk}`;
-    $('l-bd').innerHTML = s.activeCue
-      ? `<span class="lbl">${LABEL[s.activeCue.type]}</span>${esc(s.activeCue.text)}`
-      : `<span class="lbl">NEXT POINT</span>${esc(next ? next.text : 'All points covered. Go for the ask.')}`;
-    $('l-ft').textContent = s.status === 'ending' ? 'Writing follow-up…' : (s.transcript.at(-1) ? '> ' + s.transcript.at(-1).text : 'Listening…');
-    $('l-points').innerHTML = m.points.map((p) => `<li class="${s.coveredPointIds.includes(p.id) ? 'done' : ''}">${p.must ? '<b>!</b> ' : ''}${esc(p.text)}</li>`).join('');
-    $('l-notes').innerHTML = m.notes.map((n) => `<li class="${s.surfacedNoteIds.includes(n.id) ? 'done' : ''}">${esc(n.text)}</li>`).join('') || '<li>No notes</li>';
-    $('l-cues').innerHTML = s.cueHistory.slice(-6).reverse().map((c) => `<div>${LABEL[c.type]}: ${esc(c.text)}</div>`).join('') || 'None yet';
+    $('l-hd').textContent = mmss(Math.floor((Date.now() - s.startedAt) / 1000));
+    const them = [...s.transcript].reverse().find((l) => l.speaker !== 'me');
+    $('l-bd').innerHTML = them
+      ? `<div class="them"><span class="lbl">THEM</span>${esc(them.text)}</div>` +
+        `<div><span class="lbl">SAY</span>${esc(s.reply?.text ?? '...')}</div>`
+      : '<div class="listening">Listening...</div>';
+    $('l-ft').textContent = s.status === 'ending' ? 'Writing follow-up…' : 'Tap: flag   |   Double: end';
     const tr = $('l-tr');
     const atBottom = tr.scrollTop + tr.clientHeight >= tr.scrollHeight - 20;
     tr.innerHTML = s.transcript.map((l) => `<div class="${l.speaker === 'me' ? 'me' : l.speaker === 'them' ? 'them' : ''}">${l.speaker}: ${esc(l.text)}</div>`).join('') || '<span class="muted">Waiting for speech…</span>';
@@ -325,9 +330,17 @@ function renderSession(s) {
   $('a-approved').innerHTML = f.approved ? '<span class="ok">· approved on glasses</span>' : '';
   $('approve-btn').classList.toggle('hidden', f.approved);
   $('a-crm').innerHTML = `Stage: ${esc(f.crm.stage)}<br>Sentiment: ${esc(f.crm.sentiment)}<br><span class="muted">${esc(f.crm.notes)}</span>`;
-  $('a-notes').innerHTML =
-    (f.notesCovered.length ? `<div class="ok">Brought up: ${f.notesCovered.map(esc).join('; ')}</div>` : '') +
-    (f.notesMissed.length ? `<div class="muted">Not brought up: ${f.notesMissed.map(esc).join('; ')}</div>` : '') || 'No notes';
+  const checklist = (done, missed) =>
+    [...done.map((x) => `<li class="done">${esc(x)}</li>`), ...missed.map((x) => `<li>${esc(x)}</li>`)].join('') || '<li>None</li>';
+  const r = f.report || { pointsCovered: [], pointsMissed: [], objectionsHandled: [], talkMePct: null }; // older calls
+  $('a-points').innerHTML = checklist(r.pointsCovered, r.pointsMissed);
+  $('a-pts-n').textContent = `· ${r.pointsCovered.length} of ${r.pointsCovered.length + r.pointsMissed.length} covered`;
+  $('a-notes').innerHTML = checklist(f.notesCovered, f.notesMissed);
+  $('a-notes-n').textContent = `· ${f.notesCovered.length} of ${f.notesCovered.length + f.notesMissed.length} brought up`;
+  $('a-obj').innerHTML = r.objectionsHandled.map((x) => `<div>${esc(x)}</div>`).join('') || '<span class="muted">None came up</span>';
+  $('a-talk').innerHTML = r.talkMePct === null
+    ? '<span class="muted">Not enough talking to measure</span>'
+    : `<div class="stat">${r.talkMePct}%</div><div class="muted">them ${100 - r.talkMePct}%${r.talkMePct > 65 ? ' · try asking more questions' : ''}</div>`;
   $('a-flags').innerHTML = s.flags.map((x) => `<div>${mmss(Math.floor(x.t / 1000))} · ${esc(x.text)}</div>`).join('') || 'None';
 }
 
@@ -340,7 +353,6 @@ const say = async () => {
 };
 $('say-btn').onclick = say;
 $('say-text').onkeydown = (e) => { if (e.key === 'Enter') say(); };
-$('dismiss-btn').onclick = () => api(`/sessions/${viewSession}/dismiss`, { method: 'POST' }).then(refresh);
 $('flag-btn').onclick = () => api(`/sessions/${viewSession}/flag`, { method: 'POST' }).then(refresh);
 $('end-btn').onclick = () => api(`/sessions/${viewSession}/end`, { method: 'POST' }).then(refresh);
 $('approve-btn').onclick = () => api(`/sessions/${viewSession}/approve`, { method: 'POST' }).then(refresh);
@@ -372,7 +384,7 @@ async function refresh() {
 (async () => {
   const h = await api('/health');
   $('mode-claude').className = 'pill ' + (h.claude ? 'on' : 'off');
-  $('mode-claude').textContent = h.claude ? 'Claude: on' : 'Claude: off (demo cues)';
+  $('mode-claude').textContent = h.claude ? 'Claude: on' : 'Claude: off (demo replies)';
   $('mode-stt').className = 'pill ' + (h.stt ? 'on' : 'off');
   $('mode-stt').textContent = h.stt ? 'Speech-to-text: on' : 'Speech-to-text: off (type lines)';
   await loadMeetings();

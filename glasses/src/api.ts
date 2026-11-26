@@ -11,16 +11,9 @@ export interface Glance {
   status: 'live' | 'ending' | 'done';
   title: string;
   elapsedSec: number;
-  durationSec: number;
-  pointsDone: number;
-  pointsTotal: number;
-  nextPoint: string | null;
-  cue: { id: string; type: 'objection' | 'answer' | 'note' | 'missed' | 'pace'; text: string } | null;
-  notesLeft: number;
-  talkMePct: number | null;
-  lastHeard: string | null;
-  flags: number;
-  followup: { summary: string[]; nextSteps: string[]; approved: boolean } | null;
+  them: string | null; // last thing the client said
+  say: string | null; // suggested reply; null while it's being written
+  followup: { summary: string[]; approved: boolean } | null;
   error: string | null;
 }
 
@@ -38,7 +31,6 @@ export const api = {
   start: (id: string) => post<Glance>(`/meetings/${id}/start`),
   glance: (id: string) => call<Glance>(`/sessions/${id}/glance`),
   flag: (id: string) => post<Glance>(`/sessions/${id}/flag`),
-  dismiss: (id: string) => post<Glance>(`/sessions/${id}/dismiss`),
   end: (id: string) => post<Glance>(`/sessions/${id}/end`),
   approve: (id: string) => post<Glance>(`/sessions/${id}/approve`),
   audio: (id: string, pcm: Uint8Array, role: string) =>

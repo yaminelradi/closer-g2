@@ -32,20 +32,34 @@ const short = (s: string, n: number) => {
   return clipped.replace(/[\s,;:.\-–—]+$/, '') + '...';
 };
 
-const CUE_LABEL: Record<NonNullable<Glance['cue']>['type'], string> = {
-  objection: 'OBJECTION',
-  answer: 'ANSWER',
-  note: 'YOUR NOTE',
-  missed: 'REMINDER',
-  pace: 'PACE',
+// Word-wrap into at most `maxLines` lines of `width` chars; the last line is clipped with "...".
+const wrap = (text: string, width: number, maxLines: number) => {
+  const lines: string[] = [];
+  let line = '';
+  const words = text.trim().split(/\s+/);
+  for (let i = 0; i < words.length; i++) {
+    const next = line ? `${line} ${words[i]}` : words[i];
+    if (next.length <= width) {
+      line = next;
+      continue;
+    }
+    if (lines.length === maxLines - 1) return [...lines, short(`${line} ${words.slice(i).join(' ')}`.trim(), width)];
+    if (line) lines.push(line);
+    line = words[i].length > width ? short(words[i], width) : words[i];
+  }
+  if (line) lines.push(line);
+  return lines;
 };
 
-function liveHeader(g: Glance) {
-  const parts = [`${mmss(g.elapsedSec)} / ${mmss(g.durationSec)}`, `PTS ${g.pointsDone}/${g.pointsTotal}`];
-  if (g.talkMePct !== null) parts.push(`YOU ${g.talkMePct}%`);
-  if (g.notesLeft > 0) parts.push(`NOTES ${g.notesLeft}`);
-  if (g.flags > 0) parts.push(`FLAGS ${g.flags}`);
-  return parts.join('   ');
+// Live lens: what the client just said, and what to say back. Nothing else.
+const LENS_WIDTH = 54; // chars per body line on the 576 px lens font
+const LIVE_FOOTER = 'Tap: flag   |   Double: end';
+
+function liveBody(g: Glance) {
+  if (!g.them) return '\n\nListening...';
+  const them = wrap(`THEM: ${g.them}`, LENS_WIDTH, 2);
+  const say = wrap(`SAY: ${g.say ?? '...'}`, LENS_WIDTH, 3);
+  return [...them, '', ...say].join('\n');
 }
 
 function screenFor(s: State): Screen {
@@ -75,20 +89,13 @@ function screenFor(s: State): Screen {
     }
     case 'live': {
       const g = lastGlance;
-      if (!g) return { header: 'LIVE', body: 'Listening...', footer: '' };
+      if (!g) return { header: '0:00', body: '\n\nListening...', footer: LIVE_FOOTER };
+      const header = mmss(g.elapsedSec);
       if (s.confirmEnd) {
-        return { header: liveHeader(g), body: 'End the call?\n\nClick: yes, write my follow-up\nDouble: keep going', footer: '' };
+        return { header, body: 'End the call?\n\nClick: yes, write my follow-up\nDouble: keep going', footer: '' };
       }
-      const body = g.cue
-        ? `${CUE_LABEL[g.cue.type]}\n${g.cue.text}`
-        : `NEXT POINT\n${g.nextPoint || 'All points covered. Go for the ask.'}`;
-      const footer =
-        flash && flash.until > Date.now()
-          ? flash.text
-          : g.lastHeard
-            ? `> ${short(g.lastHeard, 52)}`
-            : 'Tap: flag   |   Swipe: clear cue   |   Double: end';
-      return { header: liveHeader(g), body, footer };
+      const footer = flash && flash.until > Date.now() ? flash.text : LIVE_FOOTER;
+      return { header, body: liveBody(g), footer };
     }
     case 'ending':
       return { header: 'CALL ENDED', body: 'Writing your summary\nand follow-up email...', footer: '' };
@@ -96,12 +103,12 @@ function screenFor(s: State): Screen {
       const g = s.g;
       const f = g.followup;
       const body = f
-        ? [...f.summary.map((l) => `- ${short(l, 48)}`), '', f.nextSteps[0] ? `Next: ${short(f.nextSteps[0], 46)}` : ''].join('\n')
+        ? f.summary.slice(0, 3).map((l) => `- ${short(l, LENS_WIDTH - 2)}`).join('\n')
         : `Couldn't write the follow-up.\n${short(g.error || '', 80)}`;
       return {
-        header: `DONE   |   ${g.pointsDone}/${g.pointsTotal} points   |   ${g.flags} flags`,
+        header: `CALL DONE   |   ${mmss(g.elapsedSec)}`,
         body,
-        footer: f?.approved ? 'Follow-up saved. Copy it on the prep page.' : 'Click: approve follow-up   |   Double: close',
+        footer: !f ? 'Double: close' : f.approved ? 'Approved. Full report on the prep page.' : 'Click: approve follow-up',
       };
     }
   }
@@ -267,9 +274,6 @@ async function onInput(input: Input) {
         if (input.kind === 'click') {
           lastGlance = await api.flag(id);
           showFlash('Moment flagged');
-        } else if (input.kind === 'up' || input.kind === 'down') {
-          lastGlance = await api.dismiss(id);
-          await render();
         } else if (input.kind === 'double' || input.kind === 'longPress') {
           await go({ ...state, confirmEnd: true });
         }

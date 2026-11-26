@@ -18,14 +18,25 @@ export interface Meeting {
   createdAt: number;
 }
 
-export type CueType = 'objection' | 'answer' | 'note' | 'missed' | 'pace';
+/** Where a suggested reply came from, in priority order. */
+export type ReplySource = 'objection' | 'faq' | 'note' | 'claude' | 'fallback';
 
-export interface Cue {
+/** The one thing the lens tells the user to say back. */
+export interface Reply {
   id: string;
-  type: CueType;
+  source: ReplySource;
   text: string;
-  ref?: string;
+  ref?: string; // objection / faq / note id
+  lineIndex: number; // transcript index of the client line it answers
   t: number;
+}
+
+/** Everything tracked in the background, shown only after the call. */
+export interface CallReport {
+  pointsCovered: string[];
+  pointsMissed: string[];
+  objectionsHandled: string[];
+  talkMePct: number | null;
 }
 
 export interface Line { t: number; speaker: Speaker; text: string }
@@ -37,6 +48,7 @@ export interface FollowUp {
   crm: { stage: string; sentiment: string; notes: string };
   notesCovered: string[];
   notesMissed: string[];
+  report: CallReport;
   approved: boolean;
   generatedBy: 'claude' | 'demo';
 }
@@ -48,10 +60,11 @@ export interface Session {
   startedAt: number;
   endedAt?: number;
   transcript: Line[];
-  coveredPointIds: string[];
-  surfacedNoteIds: string[];
-  cueHistory: Cue[];
-  activeCue: Cue | null;
+  coveredPointIds: string[]; // pitch points the user has made
+  surfacedNoteIds: string[]; // pre-call notes the user has brought up
+  handledObjectionIds: string[];
+  replyHistory: Reply[];
+  reply: Reply | null; // null until the client speaks, or while Claude writes one
   flags: { t: number; text: string }[];
   talkMs: { me: number; them: number };
   followup?: FollowUp;
