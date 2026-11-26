@@ -1,0 +1,100 @@
+# Closer
+
+**A live wingman for pitches and sales calls, on Even Realities G2.**
+
+Built for the Heads Up hackathon (Even Realities × TVM Ventures × Daos Hub), track **AI Assistants & Work**.
+
+## The problem
+
+Meeting-prep tools help you *before* a call. The moment you actually lose deals is *during* the call: you blank on a point, fumble an objection, or forget the one thing you meant to bring up. You can't look at your phone or your notes in the middle of a pitch.
+
+## What Closer does
+
+**Before the call:** on the prep page you write your pitch points (mark the must-say ones), your counters to likely objections, answers to likely questions, and personal notes like "mention our Dubai client" or "ask about their Q1 budget". On the glasses you pick the meeting and read a 10-second brief.
+
+**During the call** Closer listens through the G2 mic, and the lens shows one thing at a time:
+
+| Cue | When |
+| --- | --- |
+| **NEXT POINT** | Your next pitch point. Points tick off by themselves as you make them. |
+| **OBJECTION** | They push back ("too expensive", "we already use Gong"). Your counter shows up. |
+| **ANSWER** | They ask a question. The answer from your notes shows up. |
+| **YOUR NOTE** | The conversation reaches a topic you wrote a note about. |
+| **REMINDER** | You're 60% through and still haven't made a must-say point. |
+| **PACE** | You're doing most of the talking. |
+
+The header always shows the time, how many points you've covered, and how much of the talking you're doing.
+
+**After the call:** one tap gives you a 3-line summary on the lens. Approve with a tap, and the follow-up email, next steps and deal notes are waiting on the prep page.
+
+### Controls (temple touchpad or R1 ring)
+
+| Screen | Click | Double click | Swipe |
+| --- | --- | --- | --- |
+| Meeting list | Open brief | | Move |
+| Brief | Start call | Back | |
+| Live | Flag this moment | End call (asks to confirm) | Clear the cue |
+| After | Approve follow-up | Close | |
+
+## How it works
+
+```
+ G2 mic (16 kHz PCM, self/other speaker tag)
+        │
+        ▼
+ glasses/  Even Hub web app ──400 ms audio──▶  server/  Node + Express
+   576×288 lens UI         ◀──1 s poll────────    ├─ cuts audio at pauses, skips silence
+   touchpad / ring input                          ├─ Whisper speech-to-text (Groq or OpenAI)
+                                                  ├─ instant keyword match for objections
+                                                  ├─ Claude: covered points, cue, notes
+                                                  ├─ timers: missed points, leftover notes, pace
+                                                  └─ Claude: summary + follow-up email
+                                                        ▲
+                                     prep page (server/public) ── meetings, live view, follow-up
+```
+
+- **Read and write:** every cue is one glance, every action is one tap.
+- **Fast:** objection triggers fire instantly from keywords. Claude refines with context a moment later.
+- **Private:** audio is never stored. Only text is kept, on your own server. API keys never ship inside the app.
+- **Safe:** nothing is sent without you. The follow-up waits for your approval.
+
+## Run it
+
+Needs Node.js 20.17+ (or 22.13+).
+
+```bash
+npm run install:all
+cp server/.env.example server/.env     # add your keys (optional, see below)
+
+npm run server      # terminal 1: http://localhost:8787 (prep page)
+npm run glasses     # terminal 2: glasses app on http://localhost:5173
+npm install -g @evenrealities/evenhub-simulator
+npm run sim         # terminal 3: opens the app in the G2 simulator
+```
+
+**Keys** (in `server/.env`):
+
+- `ANTHROPIC_API_KEY`: Claude, for live cues and the follow-up.
+- `STT_API_KEY`: speech-to-text. Groq is free (`whisper-large-v3-turbo`). OpenAI works too, see `.env.example`.
+
+**No keys? Demo mode.** Without keys Closer still runs end to end: type lines into the live view on the prep page (as "Them" or "Me") and the cue engine uses keyword matching. A ready-made meeting ("Pitch: Closer to investors") is there on first start.
+
+**On real G2:** run the two dev servers, then `evenhub qr --port 5173` and scan it in the Even app (dev mode). Add your computer's LAN address (for example `http://192.168.1.20:8787`) to the network whitelist in `glasses/app.json`. Package with `npm run pack`.
+
+**Checks:** `npm test --prefix server` (audio chunking and matching), `npm run build` (type checks and build).
+
+## What existed before Nov 23
+
+Nothing. All code was written during the hackathon. It uses the Even Hub SDK (`@evenrealities/even_hub_sdk` 0.0.16), Express, Vite, the Claude API and an OpenAI-compatible Whisper API.
+
+## API feature requests
+
+1. Speaker diarization with stable IDs (not just self/other) for group calls.
+2. A "glanceable" notification when a cue arrives while the app is in the background.
+3. On-device voice activity detection events, so apps don't stream silence.
+4. A larger font size option per text container, for single-line cues.
+5. Calendar access through the SDK, to auto-pick the meeting that's starting.
+
+## Roadmap
+
+Gmail drafts and Notion CRM sync for the follow-up, calendar auto-start, team playbooks, multi-language calls.

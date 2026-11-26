@@ -1,0 +1,23 @@
+{
+  "package_id": "com.yaminelradi.closer",
+  "edition": "202601",
+  "name": "Closer",
+  "version": "0.1.0",
+  "tagline": "Live wingman for pitches and sales calls",
+  "description": "Closer listens to your sales call or pitch and shows the right cue at the right moment: your next point, a counter to the objection they just raised, the answer to their question, and the notes you wrote before the call. After the call, one tap gives you a summary and a follow-up email.",
+  "min_app_version": "2.2.10",
+  "min_sdk_version": "0.0.16",
+  "entrypoint": "index.html",
+  "permissions": [
+    {
+      "name": "g2-microphone",
+      "desc": "Closer listens to the conversation so it can show live cues. Audio is turned into text and never stored."
+    },
+    {
+      "name": "network",
+      "desc": "Closer sends speech to your Closer server to get live cues and the follow-up.",
+      "whitelist": ["http://localhost:8787", "http://192.168.1.100:8787"]
+    }
+  ],
+  "supported_languages": ["en"]
+}

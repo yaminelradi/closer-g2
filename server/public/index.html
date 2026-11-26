@@ -1,0 +1,385 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Closer · Prep</title>
+<style>
+  :root {
+    --bg: #0c0d0c; --panel: #141614; --line: #232723; --text: #e8ece8; --dim: #8d978d;
+    --green: #4dff6a; --green-dim: #1f6b2b; --warn: #ffb347; --red: #ff6b6b;
+    --radius: 10px; --mono: ui-monospace, "SF Mono", Menlo, monospace;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text); font: 14px/1.5 -apple-system, "Inter", system-ui, sans-serif; }
+  header { display: flex; align-items: center; gap: 12px; padding: 14px 24px; border-bottom: 1px solid var(--line); }
+  header h1 { font-size: 17px; margin: 0; letter-spacing: .02em; }
+  header h1 b { color: var(--green); }
+  .pill { font: 12px var(--mono); padding: 3px 8px; border-radius: 99px; border: 1px solid var(--line); color: var(--dim); }
+  .pill.on { color: var(--green); border-color: var(--green-dim); }
+  .pill.off { color: var(--warn); border-color: #5a4320; }
+  main { display: grid; grid-template-columns: 260px 1fr; min-height: calc(100vh - 56px); }
+  aside { border-right: 1px solid var(--line); padding: 16px; }
+  aside h2, section h2 { font-size: 11px; text-transform: uppercase; letter-spacing: .1em; color: var(--dim); margin: 18px 0 8px; }
+  aside h2:first-child { margin-top: 0; }
+  .item { padding: 8px 10px; border-radius: 8px; cursor: pointer; border: 1px solid transparent; }
+  .item:hover { background: var(--panel); }
+  .item.sel { border-color: var(--green-dim); background: var(--panel); }
+  .item small { display: block; color: var(--dim); font-size: 12px; }
+  section { padding: 20px 28px 60px; max-width: 980px; }
+  label { display: block; font-size: 12px; color: var(--dim); margin: 14px 0 4px; }
+  label em { font-style: normal; color: #5f685f; }
+  input, textarea, select { width: 100%; background: var(--panel); color: var(--text); border: 1px solid var(--line);
+    border-radius: 8px; padding: 9px 11px; font: inherit; }
+  textarea { min-height: 96px; resize: vertical; font: 13px/1.5 var(--mono); }
+  input:focus, textarea:focus, select:focus { outline: none; border-color: var(--green-dim); }
+  .row { display: grid; grid-template-columns: 2fr 2fr 1fr; gap: 12px; }
+  .two { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+  button { background: var(--panel); color: var(--text); border: 1px solid var(--line); border-radius: 8px;
+    padding: 9px 14px; font: inherit; cursor: pointer; }
+  button:hover { border-color: #3a413a; }
+  button.primary { background: var(--green); color: #031; border-color: var(--green); font-weight: 600; }
+  button.danger { color: var(--red); }
+  .actions { display: flex; gap: 8px; margin-top: 18px; flex-wrap: wrap; }
+  .hidden { display: none !important; }
+  /* live view */
+  .lens { background: #000; border: 1px solid var(--line); border-radius: var(--radius); padding: 16px 20px;
+    font: 15px/1.35 var(--mono); color: var(--green); aspect-ratio: 2 / 1; max-width: 576px; display: flex; flex-direction: column; }
+  .lens .hd, .lens .ft { opacity: .6; font-size: 13px; }
+  .lens .bd { flex: 1; display: flex; flex-direction: column; justify-content: center; font-size: 22px; white-space: pre-wrap; }
+  .lens .bd .lbl { font-size: 13px; opacity: .75; letter-spacing: .1em; }
+  .grid-live { display: grid; grid-template-columns: 576px 1fr; gap: 20px; align-items: start; }
+  .check { list-style: none; padding: 0; margin: 0; }
+  .check li { padding: 3px 0; color: var(--dim); }
+  .check li.done { color: var(--text); }
+  .check li::before { content: "○ "; color: var(--dim); }
+  .check li.done::before { content: "● "; color: var(--green); }
+  .transcript { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 10px 12px;
+    height: 220px; overflow: auto; font: 13px/1.5 var(--mono); }
+  .transcript .me { color: var(--green); }
+  .transcript .them { color: #9ecbff; }
+  .say { display: grid; grid-template-columns: 110px 1fr auto; gap: 8px; margin-top: 8px; }
+  .card { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 14px 16px; margin-top: 12px; }
+  .card h3 { margin: 0 0 8px; font-size: 13px; color: var(--dim); font-weight: 500; }
+  .email { white-space: pre-wrap; font: 13px/1.6 var(--mono); }
+  .muted { color: var(--dim); }
+  .ok { color: var(--green); }
+  @media (max-width: 1100px) { .grid-live { grid-template-columns: 1fr; } .lens { width: 100%; } }
+</style>
+</head>
+<body>
+<header>
+  <h1><b>Closer</b> · prep</h1>
+  <span id="mode-claude" class="pill">Claude</span>
+  <span id="mode-stt" class="pill">Speech-to-text</span>
+  <span id="live-pill" class="pill on hidden">● LIVE</span>
+</header>
+<main>
+  <aside>
+    <h2>Meetings</h2>
+    <div id="meetings"></div>
+    <div class="actions"><button id="new-btn">+ New meeting</button></div>
+    <h2>Past calls</h2>
+    <div id="sessions"></div>
+  </aside>
+
+  <section>
+    <!-- Editor -->
+    <div id="editor">
+      <h2>Meeting</h2>
+      <div class="row">
+        <div><label>Title</label><input id="f-title" placeholder="Pitch to Plug Media" /></div>
+        <div><label>Who you're meeting</label><input id="f-who" placeholder="Ahmad, owner" /></div>
+        <div><label>Minutes</label><input id="f-dur" type="number" min="1" max="180" value="15" /></div>
+      </div>
+      <label>Goal of the call</label><input id="f-goal" placeholder="Book a paid pilot" />
+
+      <div class="two">
+        <div>
+          <label>Pitch points <em>one per line, start with ! for must-say</em></label>
+          <textarea id="f-points" placeholder="!The problem: ...&#10;How it works&#10;!The ask: ..."></textarea>
+        </div>
+        <div>
+          <label>Pre-call notes <em>pop up when the topic comes up</em></label>
+          <textarea id="f-notes" placeholder="Mention our Dubai client&#10;Ask about their Q1 budget&#10;He likes football"></textarea>
+        </div>
+      </div>
+      <div class="two">
+        <div>
+          <label>Objections <em>trigger words => your counter</em></label>
+          <textarea id="f-obj" placeholder="expensive|price => Pays for itself after one deal&#10;competitor|already use => We do X they don't"></textarea>
+        </div>
+        <div>
+          <label>Their likely questions <em>question => answer</em></label>
+          <textarea id="f-faq" placeholder="How long does setup take? => One day&#10;What does it cost? => $20 per seat"></textarea>
+        </div>
+      </div>
+      <div class="actions">
+        <button class="primary" id="save-btn">Save</button>
+        <button id="start-btn">Start call from here</button>
+        <button class="danger" id="del-btn">Delete</button>
+        <span id="save-msg" class="muted" style="align-self:center"></span>
+      </div>
+      <p class="muted" style="margin-top:18px">Tip: start calls from your glasses. Pick the meeting, read the brief, click to start.</p>
+    </div>
+
+    <!-- Live -->
+    <div id="live" class="hidden">
+      <h2>Live call · <span id="l-title"></span></h2>
+      <div class="grid-live">
+        <div>
+          <div class="lens">
+            <div class="hd" id="l-hd"></div>
+            <div class="bd" id="l-bd"></div>
+            <div class="ft" id="l-ft"></div>
+          </div>
+          <h2>Transcript</h2>
+          <div class="transcript" id="l-tr"></div>
+          <div class="say">
+            <select id="say-who"><option value="them">Them</option><option value="me">Me</option><option value="?">Unknown</option></select>
+            <input id="say-text" placeholder="Type a line to test (Enter to send)" />
+            <button id="say-btn">Send</button>
+          </div>
+        </div>
+        <div>
+          <h2>Pitch points</h2><ul class="check" id="l-points"></ul>
+          <h2>Your notes</h2><ul class="check" id="l-notes"></ul>
+          <h2>Cues shown</h2><div id="l-cues" class="muted"></div>
+          <div class="actions"><button id="dismiss-btn">Clear cue</button><button id="flag-btn">Flag moment</button><button class="danger" id="end-btn">End call</button></div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Follow-up -->
+    <div id="after" class="hidden">
+      <h2>After the call · <span id="a-title"></span></h2>
+      <div id="a-wait" class="muted">Writing your follow-up…</div>
+      <div id="a-body" class="hidden">
+        <div class="two">
+          <div class="card"><h3>Summary</h3><ul id="a-sum"></ul></div>
+          <div class="card"><h3>Next steps</h3><ul id="a-next"></ul></div>
+        </div>
+        <div class="card">
+          <h3>Follow-up email <span id="a-approved"></span></h3>
+          <div><b id="a-subj"></b></div>
+          <div class="email" id="a-email"></div>
+          <div class="actions"><button class="primary" id="copy-btn">Copy email</button><button id="approve-btn">Approve</button></div>
+        </div>
+        <div class="two">
+          <div class="card"><h3>Deal notes</h3><div id="a-crm"></div></div>
+          <div class="card"><h3>Pre-call notes</h3><div id="a-notes"></div></div>
+        </div>
+        <div class="card"><h3>Flagged moments</h3><div id="a-flags" class="muted"></div></div>
+      </div>
+    </div>
+  </section>
+</main>
+
+<script>
+const $ = (id) => document.getElementById(id);
+const api = async (path, opts = {}) => {
+  const res = await fetch('/api' + path, {
+    ...opts,
+    headers: { 'content-type': 'application/json' },
+    body: opts.body ? JSON.stringify(opts.body) : undefined,
+  });
+  if (!res.ok) throw new Error(await res.text());
+  return res.json();
+};
+const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
+const mmss = (sec) => `${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, '0')}`;
+
+let meetings = [];
+let current = null;     // meeting being edited
+let view = 'editor';    // editor | live | after
+let viewSession = null; // session id for live/after
+
+function show(v) {
+  view = v;
+  for (const id of ['editor', 'live', 'after']) $(id).classList.toggle('hidden', id !== v);
+}
+
+// ---------- meetings ----------
+
+const toLines = (t) => t.split('\n').map((l) => l.trim()).filter(Boolean);
+const splitArrow = (l) => { const i = l.indexOf('=>'); return i < 0 ? [l, ''] : [l.slice(0, i).trim(), l.slice(i + 2).trim()]; };
+
+function readForm() {
+  return {
+    title: $('f-title').value, who: $('f-who').value, goal: $('f-goal').value, durationMin: Number($('f-dur').value),
+    points: toLines($('f-points').value).map((l) => ({ must: l.startsWith('!'), text: l.replace(/^!\s*/, '') })),
+    notes: toLines($('f-notes').value).map((text) => ({ text })),
+    objections: toLines($('f-obj').value).map(splitArrow).map(([trigger, response]) => ({ trigger, response })),
+    faq: toLines($('f-faq').value).map(splitArrow).map(([q, a]) => ({ q, a })),
+  };
+}
+
+function fillForm(m) {
+  current = m;
+  $('f-title').value = m?.title || '';
+  $('f-who').value = m?.who || '';
+  $('f-goal').value = m?.goal || '';
+  $('f-dur').value = m?.durationMin || 15;
+  $('f-points').value = (m?.points || []).map((p) => (p.must ? '!' : '') + p.text).join('\n');
+  $('f-notes').value = (m?.notes || []).map((n) => n.text).join('\n');
+  $('f-obj').value = (m?.objections || []).map((o) => `${o.trigger} => ${o.response}`).join('\n');
+  $('f-faq').value = (m?.faq || []).map((f) => `${f.q} => ${f.a}`).join('\n');
+  $('del-btn').classList.toggle('hidden', !m);
+  $('start-btn').classList.toggle('hidden', !m);
+  $('save-msg').textContent = '';
+  renderLists();
+}
+
+async function loadMeetings(selectId) {
+  meetings = await api('/meetings');
+  const pick = meetings.find((m) => m.id === (selectId || current?.id));
+  if (view === 'editor') fillForm(pick || meetings[0] || null);
+  renderLists();
+}
+
+async function loadSessions() {
+  const list = await api('/sessions');
+  $('sessions').innerHTML = list.slice(0, 12).map((s) => `
+    <div class="item ${s.id === viewSession ? 'sel' : ''}" data-s="${s.id}">
+      ${esc(s.title)}<small>${new Date(s.startedAt).toLocaleString()} · ${s.status}${s.approved ? ' · ✓ sent' : ''}</small>
+    </div>`).join('') || '<div class="muted">No calls yet</div>';
+  for (const el of $('sessions').querySelectorAll('[data-s]')) el.onclick = () => openSession(el.dataset.s);
+}
+
+function renderLists() {
+  $('meetings').innerHTML = meetings.map((m) => `
+    <div class="item ${view === 'editor' && current?.id === m.id ? 'sel' : ''}" data-m="${m.id}">
+      ${esc(m.title)}<small>${esc(m.who || '')} · ${m.durationMin} min</small>
+    </div>`).join('');
+  for (const el of $('meetings').querySelectorAll('[data-m]')) {
+    el.onclick = () => { show('editor'); viewSession = null; fillForm(meetings.find((m) => m.id === el.dataset.m)); loadSessions(); };
+  }
+}
+
+$('new-btn').onclick = () => { show('editor'); fillForm(null); $('f-title').focus(); };
+$('save-btn').onclick = async () => {
+  const body = readForm();
+  const m = current ? await api('/meetings/' + current.id, { method: 'PUT', body }) : await api('/meetings', { method: 'POST', body });
+  await loadMeetings(m.id);
+  $('save-msg').textContent = 'Saved. It shows up on your glasses.';
+};
+$('del-btn').onclick = async () => {
+  if (!current || !confirm(`Delete "${current.title}"?`)) return;
+  await api('/meetings/' + current.id, { method: 'DELETE' });
+  current = null;
+  await loadMeetings();
+};
+$('start-btn').onclick = async () => {
+  if (!current) return;
+  await $('save-btn').onclick();
+  const g = await api(`/meetings/${current.id}/start`, { method: 'POST' });
+  openSession(g.id);
+};
+
+// ---------- live + after ----------
+
+async function openSession(id) {
+  viewSession = id;
+  const s = await api('/sessions/' + id);
+  show(s.status === 'done' ? 'after' : 'live');
+  renderSession(s);
+  loadSessions();
+  renderLists();
+}
+
+const LABEL = { objection: 'OBJECTION', answer: 'ANSWER', note: 'YOUR NOTE', missed: 'REMINDER', pace: 'PACE' };
+
+function renderSession(s) {
+  const m = s.meeting || { points: [], notes: [] };
+  if (s.status !== 'done') {
+    $('l-title').textContent = m.title;
+    const el = Math.floor((Date.now() - s.startedAt) / 1000);
+    const next = m.points.find((p) => !s.coveredPointIds.includes(p.id));
+    const { me, them } = s.talkMs;
+    const talk = me + them > 20000 ? `   YOU ${Math.round((me / (me + them)) * 100)}%` : '';
+    $('l-hd').textContent = `${mmss(el)} / ${mmss(m.durationMin * 60)}   PTS ${s.coveredPointIds.length}/${m.points.length}${talk}`;
+    $('l-bd').innerHTML = s.activeCue
+      ? `<span class="lbl">${LABEL[s.activeCue.type]}</span>${esc(s.activeCue.text)}`
+      : `<span class="lbl">NEXT POINT</span>${esc(next ? next.text : 'All points covered. Go for the ask.')}`;
+    $('l-ft').textContent = s.status === 'ending' ? 'Writing follow-up…' : (s.transcript.at(-1) ? '> ' + s.transcript.at(-1).text : 'Listening…');
+    $('l-points').innerHTML = m.points.map((p) => `<li class="${s.coveredPointIds.includes(p.id) ? 'done' : ''}">${p.must ? '<b>!</b> ' : ''}${esc(p.text)}</li>`).join('');
+    $('l-notes').innerHTML = m.notes.map((n) => `<li class="${s.surfacedNoteIds.includes(n.id) ? 'done' : ''}">${esc(n.text)}</li>`).join('') || '<li>No notes</li>';
+    $('l-cues').innerHTML = s.cueHistory.slice(-6).reverse().map((c) => `<div>${LABEL[c.type]}: ${esc(c.text)}</div>`).join('') || 'None yet';
+    const tr = $('l-tr');
+    const atBottom = tr.scrollTop + tr.clientHeight >= tr.scrollHeight - 20;
+    tr.innerHTML = s.transcript.map((l) => `<div class="${l.speaker === 'me' ? 'me' : l.speaker === 'them' ? 'them' : ''}">${l.speaker}: ${esc(l.text)}</div>`).join('') || '<span class="muted">Waiting for speech…</span>';
+    if (atBottom) tr.scrollTop = tr.scrollHeight;
+    return;
+  }
+  // done
+  $('a-title').textContent = m.title;
+  const f = s.followup;
+  $('a-wait').classList.toggle('hidden', !!f);
+  $('a-wait').textContent = f ? '' : (s.error ? 'Follow-up failed: ' + s.error : 'No follow-up for this call.');
+  $('a-body').classList.toggle('hidden', !f);
+  if (!f) return;
+  $('a-sum').innerHTML = f.summary.map((x) => `<li>${esc(x)}</li>`).join('');
+  $('a-next').innerHTML = f.nextSteps.map((x) => `<li>${esc(x)}</li>`).join('');
+  $('a-subj').textContent = f.email.subject;
+  $('a-email').textContent = f.email.body;
+  $('a-approved').innerHTML = f.approved ? '<span class="ok">· approved on glasses</span>' : '';
+  $('approve-btn').classList.toggle('hidden', f.approved);
+  $('a-crm').innerHTML = `Stage: ${esc(f.crm.stage)}<br>Sentiment: ${esc(f.crm.sentiment)}<br><span class="muted">${esc(f.crm.notes)}</span>`;
+  $('a-notes').innerHTML =
+    (f.notesCovered.length ? `<div class="ok">Brought up: ${f.notesCovered.map(esc).join('; ')}</div>` : '') +
+    (f.notesMissed.length ? `<div class="muted">Not brought up: ${f.notesMissed.map(esc).join('; ')}</div>` : '') || 'No notes';
+  $('a-flags').innerHTML = s.flags.map((x) => `<div>${mmss(Math.floor(x.t / 1000))} · ${esc(x.text)}</div>`).join('') || 'None';
+}
+
+const say = async () => {
+  const text = $('say-text').value.trim();
+  if (!text || !viewSession) return;
+  $('say-text').value = '';
+  await api(`/sessions/${viewSession}/say`, { method: 'POST', body: { speaker: $('say-who').value, text } });
+  refresh();
+};
+$('say-btn').onclick = say;
+$('say-text').onkeydown = (e) => { if (e.key === 'Enter') say(); };
+$('dismiss-btn').onclick = () => api(`/sessions/${viewSession}/dismiss`, { method: 'POST' }).then(refresh);
+$('flag-btn').onclick = () => api(`/sessions/${viewSession}/flag`, { method: 'POST' }).then(refresh);
+$('end-btn').onclick = () => api(`/sessions/${viewSession}/end`, { method: 'POST' }).then(refresh);
+$('approve-btn').onclick = () => api(`/sessions/${viewSession}/approve`, { method: 'POST' }).then(refresh);
+$('copy-btn').onclick = async () => {
+  const s = await api('/sessions/' + viewSession);
+  await navigator.clipboard.writeText(`Subject: ${s.followup.email.subject}\n\n${s.followup.email.body}`);
+  $('copy-btn').textContent = 'Copied';
+  setTimeout(() => ($('copy-btn').textContent = 'Copy email'), 1500);
+};
+
+// ---------- polling ----------
+
+let lastLiveId = null;
+async function refresh() {
+  try {
+    const live = await api('/live');
+    $('live-pill').classList.toggle('hidden', !live);
+    // A call started on the glasses: jump to it.
+    if (live && live.id !== lastLiveId) { lastLiveId = live.id; openSession(live.id); return; }
+    if (!live) lastLiveId = null;
+    if (viewSession && view !== 'editor') {
+      const s = await api('/sessions/' + viewSession);
+      if (s.status === 'done' && view === 'live') { show('after'); loadSessions(); }
+      renderSession(s);
+    }
+  } catch (e) { /* server restarting */ }
+}
+
+(async () => {
+  const h = await api('/health');
+  $('mode-claude').className = 'pill ' + (h.claude ? 'on' : 'off');
+  $('mode-claude').textContent = h.claude ? 'Claude: on' : 'Claude: off (demo cues)';
+  $('mode-stt').className = 'pill ' + (h.stt ? 'on' : 'off');
+  $('mode-stt').textContent = h.stt ? 'Speech-to-text: on' : 'Speech-to-text: off (type lines)';
+  await loadMeetings();
+  await loadSessions();
+  setInterval(refresh, 1000);
+  refresh();
+})();
+</script>
+</body>
+</html>

@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Closer</title>
+    <style>
+      body { margin: 0; background: #0b0b0b; color: #ddd; font: 14px/1.4 -apple-system, system-ui, sans-serif; }
+      #phone { padding: 16px; }
+      #phone h1 { font-size: 18px; margin: 0 0 6px; }
+      #phone p { margin: 4px 0; color: #999; }
+      #phone code { color: #7fdc8a; }
+      /* Browser preview of the 576x288 lens, used when not running inside the Even app */
+      #lens { display: none; position: relative; width: 576px; height: 288px; background: #000; margin: 16px;
+              border: 1px solid #222; border-radius: 8px; overflow: hidden; }
+      #lens.on { display: block; }
+      #lens .box { position: absolute; color: #4dff6a; white-space: pre-wrap; overflow: hidden;
+                   font: 20px/1.25 ui-monospace, Menlo, monospace; box-sizing: border-box; padding: 4px; }
+      #lens .list .item { padding: 2px 6px; }
+      #lens .list .item.sel { outline: 1px solid #4dff6a; border-radius: 4px; }
+      #keys { display: none; margin: 0 16px; color: #888; }
+      #keys.on { display: block; }
+    </style>
+  </head>
+  <body>
+    <div id="phone">
+      <h1>Closer</h1>
+      <p>Live wingman for pitches and sales calls. Look at your glasses.</p>
+      <p id="status">Starting…</p>
+      <p>Prep your meetings at <code id="prep-url"></code></p>
+    </div>
+    <div id="lens"></div>
+    <p id="keys">Browser preview. Enter = click, Shift+Enter = double click, ↑/↓ = scroll.</p>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

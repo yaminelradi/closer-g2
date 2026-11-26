@@ -1,0 +1,14 @@
+{
+  "name": "closer",
+  "private": true,
+  "version": "0.1.0",
+  "description": "Closer: a live wingman for pitches and sales calls on Even Realities G2",
+  "scripts": {
+    "install:all": "npm install --prefix server && npm install --prefix glasses",
+    "server": "npm run dev --prefix server",
+    "glasses": "npm run dev --prefix glasses",
+    "sim": "evenhub-simulator http://localhost:5173",
+    "build": "npm run build --prefix server && npm run build --prefix glasses",
+    "pack": "npm run build --prefix glasses && evenhub pack glasses/app.json glasses/dist -o closer.ehpk"
+  }
+}
