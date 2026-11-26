@@ -1,6 +1,6 @@
 // Quick checks that need no API keys: npm test
 import assert from 'node:assert/strict';
-import { AudioChunker, SAMPLE_RATE, toWav } from './stt.js';
+import { AudioChunker, roleToSpeaker, SAMPLE_RATE, toWav } from './stt.js';
 import { overlap, strongHits, triggerHit } from './match.js';
 import { clampWords, matchReply } from './reply.js';
 import { demoMeeting } from './seed.js';
@@ -32,6 +32,17 @@ const c3 = new AudioChunker();
 out = [];
 for (let i = 0; i < 60; i++) out.push(...c3.push(tone(100, 8000), 'self'));
 assert.ok(out.length >= 1, 'long speech should be cut into windows');
+
+// Unknown speaker role follows MIC_UNKNOWN_AS; self/other never change
+const asMe = new AudioChunker('me');
+out = [];
+for (let i = 0; i < 15; i++) out.push(...asMe.push(tone(100, 8000), 'unknown'));
+for (let i = 0; i < 8; i++) out.push(...asMe.push(tone(100, 0), 'unknown'));
+assert.equal(out[0]?.speaker, 'me', 'unknown mic audio counts as the wearer when set to me');
+assert.ok(asMe.talkMs.me >= 1400 && asMe.talkMs.them === 0);
+assert.equal(roleToSpeaker('unknown', 'them'), 'them');
+assert.equal(roleToSpeaker('self', 'them'), 'me');
+assert.equal(roleToSpeaker('other', 'me'), 'them');
 
 assert.equal(toWav(new Int16Array(10)).length, 64);
 assert.ok(triggerHit('price|too expensive', 'Honestly this feels too expensive for us'));

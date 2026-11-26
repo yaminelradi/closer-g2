@@ -21,7 +21,7 @@ const sessionOr404 = (req: Request, res: Response) => {
 };
 
 app.get('/api/health', (_req, res) => {
-  res.json({ ok: true, claude: hasClaude(), stt: hasStt(), demoMode: !hasClaude() });
+  res.json({ ok: true, claude: hasClaude(), stt: hasStt(), demoMode: !hasClaude(), micUnknownAs: config.micUnknownAs });
 });
 
 // ---------- meetings (prep page) ----------
@@ -169,5 +169,6 @@ app.listen(config.port, '0.0.0.0', () => {
   console.log(`\n  Closer server on http://localhost:${config.port}`);
   console.log(`  Prep page:   http://localhost:${config.port}/`);
   console.log(`  Claude: ${hasClaude() ? 'on' : 'off (demo mode: playbook replies)'}`);
-  console.log(`  Speech-to-text: ${hasStt() ? 'on' : 'off (type lines on the prep page)'}\n`);
+  console.log(`  Speech-to-text: ${hasStt() ? 'on' : 'off (type lines on the prep page)'}`);
+  console.log(`  Mic with unknown speaker counts as: ${config.micUnknownAs}\n`);
 });

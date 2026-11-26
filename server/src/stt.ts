@@ -13,10 +13,11 @@ type Role = 'self' | 'other' | 'unknown';
 
 export interface Utterance { pcm: Int16Array; speaker: Speaker }
 
-export function roleToSpeaker(role: string | undefined): Speaker {
+/** self/other come from G2 and are always trusted; unknown follows MIC_UNKNOWN_AS. */
+export function roleToSpeaker(role: string | undefined, unknownAs: 'me' | 'them' = config.micUnknownAs): Speaker {
   if (role === 'self') return 'me';
   if (role === 'other') return 'them';
-  return '?';
+  return unknownAs;
 }
 
 function rms(samples: Int16Array, from: number, to: number) {
@@ -34,6 +35,8 @@ export class AudioChunker {
   private trailingSilentMs = 0;
   talkMs = { me: 0, them: 0 };
 
+  constructor(private unknownAs: 'me' | 'them' = config.micUnknownAs) {}
+
   /** Push raw PCM bytes. Returns utterances that are ready to transcribe. */
   push(bytes: Buffer, role: Role): Utterance[] {
     const ready: Utterance[] = [];
@@ -43,8 +46,7 @@ export class AudioChunker {
       const voiced = rms(frame, 0, frame.length) > SILENCE_RMS;
       const ms = (frame.length / SAMPLE_RATE) * 1000;
       if (voiced) {
-        if (role === 'self') this.talkMs.me += ms;
-        else if (role === 'other') this.talkMs.them += ms;
+        this.talkMs[roleToSpeaker(role, this.unknownAs) === 'me' ? 'me' : 'them'] += ms;
         this.trailingSilentMs = 0;
       } else {
         this.trailingSilentMs += ms;
@@ -92,7 +94,7 @@ export class AudioChunker {
       pcm.set(f.pcm, o);
       o += f.pcm.length;
     }
-    return { pcm, speaker: roleToSpeaker(role) };
+    return { pcm, speaker: roleToSpeaker(role, this.unknownAs) };
   }
 }
 

@@ -15,7 +15,7 @@ Hackathon entry for Heads Up (Even Realities G2). Deadline: Nov 29 2026, 23:59 D
 ## Facts about the platform
 - Lens: 576x288, monochrome green, text brightness 0..4. Max 12 containers, max 8 text containers, one container must have `isEventCapture: 1`. Text container max 999 bytes.
 - Call `createStartUpPageContainer` once, then `rebuildPageContainer` / `textContainerUpgrade`.
-- Mic: `bridge.audioControl(true, AudioInputSource.Glasses)` after the startup page exists. Audio arrives in `onEvenHubEvent` as `audioEvent.audioPcm` (16 kHz, s16le, mono, 100 ms frames) with `speakerRole` self/other/unknown.
+- Mic: `bridge.audioControl(true, AudioInputSource.Glasses)` after the startup page exists. Audio arrives in `onEvenHubEvent` as `audioEvent.audioPcm` (16 kHz, s16le, mono, 100 ms frames) with `speakerRole` self/other/unknown. self/other map to me/them; unknown (always the case in the simulator) maps to `MIC_UNKNOWN_AS` in `server/.env` (`them` by default, `me` to test as the wearer).
 - Click events may arrive with `eventType` undefined (enum 0 omitted), treat that as click.
 - Simulator: `evenhub-simulator http://localhost:5173`, add `--automation-port 9898` for scripted input and screenshots (`/api/screenshot/glasses`, `/api/input`).
 

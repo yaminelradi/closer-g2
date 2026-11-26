@@ -87,6 +87,7 @@ npm run sim         # terminal 3: opens the app in the G2 simulator
 
 - `ANTHROPIC_API_KEY`: Claude, for live SAY replies and the follow-up.
 - `STT_API_KEY`: speech-to-text. Groq is free (`whisper-large-v3-turbo`). OpenAI works too, see `.env.example`.
+- `MIC_UNKNOWN_AS` (optional): who mic audio without a speaker tag belongs to. The simulator never tags speakers, so set `me` to test talking as the wearer. Default is `them`. Real G2 self/other tags are always used as they are.
 
 **No keys? Demo mode.** Without keys Closer still runs end to end: type lines into the live view on the prep page (as "Them" or "Me"). Replies come from your objections, FAQ and notes, and "Keep going" when nothing matches. A ready-made meeting ("Pitch: Closer to investors") is there on first start.
 

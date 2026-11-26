@@ -6,7 +6,17 @@ export const config = {
   sttKey: process.env.STT_API_KEY || '',
   sttBaseUrl: (process.env.STT_BASE_URL || 'https://api.groq.com/openai/v1').replace(/\/$/, ''),
   sttModel: process.env.STT_MODEL || 'whisper-large-v3-turbo',
+  // Who mic audio with speakerRole "unknown" belongs to. Real G2 tags self/other;
+  // the simulator sends "unknown", so set "me" to test speaking as the wearer.
+  micUnknownAs: parseMicUnknownAs(process.env.MIC_UNKNOWN_AS),
 };
+
+function parseMicUnknownAs(v: string | undefined): 'me' | 'them' {
+  const x = (v || '').trim().toLowerCase();
+  if (x === 'me' || x === 'them') return x;
+  if (x) console.warn(`[closer] MIC_UNKNOWN_AS="${v}" is not "me" or "them". Using "them".`);
+  return 'them';
+}
 
 export const hasClaude = () => Boolean(config.anthropicKey);
 export const hasStt = () => Boolean(config.sttKey);
