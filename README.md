@@ -32,13 +32,17 @@ Every time the client speaks, Closer picks the reply in this order:
 3. **Note:** the client is on the topic of one of your pre-call notes, so the note gets worked into the reply. Claude decides whether a note really fits, so a shared word isn't enough.
 4. **Claude:** otherwise Claude writes a short, natural reply based on your goal and pitch points.
 
-Objection counters and FAQ answers show instantly. Claude then checks the same line and can swap in a better reply. In demo mode (no Claude key) the playbook is matched by keywords, notes included, and anything else shows "Keep going".
+When the client asks about next steps or wraps up, SAY asks for your meeting goal (for example "Can we get a follow-up call this week?").
+
+Objection counters and FAQ answers show instantly. Claude then checks the same line and swaps in a better reply if your counter doesn't answer what was actually asked. SAY only uses facts from your playbook and the call; a reply with a number that appears in neither is thrown away. In demo mode (no Claude key) the playbook is matched by keywords, notes included, and anything else shows "Keep going".
 
 Before the client says anything, the lens shows "Listening...".
 
 In the background Closer still tracks which pitch points you made, which notes you brought up, which objections came up, and how much of the talking you did. None of it shows up on the lens.
 
-**After the call:** the lens shows a 3-line summary. One click approves the follow-up email. The prep page has the full report: pitch points covered and missed, notes brought up and missed, objections handled, your share of the talking, flagged moments, next steps, deal notes and the email.
+**After the call:** the lens shows a 3-line summary. One click approves the follow-up email. The prep page has the full report: pitch points covered and missed, notes brought up and missed, objections handled, your share of the talking, flagged moments, next steps, deal notes and the email. The email only recaps what was actually said in the call; playbook facts that never came up go into next steps instead.
+
+**Practice mode:** rehearse without a partner. Turn on "Practice mode" in the live view of the prep page and Claude plays the client (default persona: a skeptical VC from TVM Ventures). It opens about 3 s into the call, answers about 1.5 s after you stop talking, pushes back on what you said, raises objections you didn't prepare for, and after about 6 exchanges wraps up and asks about next steps. Its lines are spoken out loud by the prep page and show up on the glasses as THEM, with SAY as usual. While its voice plays, the mic is ignored so it isn't transcribed as you.
 
 ### Controls (temple touchpad or R1 ring)
 
@@ -88,7 +92,9 @@ npm run sim         # terminal 3: opens the app in the G2 simulator
 **Keys** (in `server/.env`):
 
 - `ANTHROPIC_API_KEY`: Claude, for live SAY replies and the follow-up.
-- `STT_API_KEY`: speech-to-text. Groq is free (`whisper-large-v3-turbo`). OpenAI works too, see `.env.example`.
+- `STT_API_KEY`: speech-to-text. Groq is free. The default model is the full `whisper-large-v3` (set `STT_MODEL=whisper-large-v3-turbo` for speed). OpenAI works too, see `.env.example`.
+
+Transcription accuracy without a word list: each chunk is boosted to a normal speech level before it's sent, Whisper gets the meeting title and the last ~200 characters of the conversation as context, your sentences split by a short pause are joined back into one line, and standalone "Thank you." / "Bye." are dropped unless there was clear speech behind them.
 - `MIC_UNKNOWN_AS` (optional): who mic audio without a speaker tag belongs to. The simulator never tags speakers, so set `me` to test talking as the wearer. Default is `them`. Real G2 self/other tags are always used as they are.
 - `MIC_DEBUG` (optional): `1` logs the mic level every second, to tune speech detection. Dropped audio is always logged with the reason.
 

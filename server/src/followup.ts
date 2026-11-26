@@ -1,5 +1,6 @@
 import { askClaudeJson } from './claude.js';
 import { config, hasClaude } from './config.js';
+import { overlap } from './match.js';
 import type { CallReport, FollowUp, Line, Meeting, Session } from './types.js';
 
 interface ClaudeFollowUp {
@@ -16,7 +17,22 @@ Return ONLY a JSON object:
 Rules:
 - summary lines: max 8 words each, so they fit on smart glasses.
 - email: from the user to the other side. Simple English, warm, short (under 120 words), no em dashes, not salesy. Thank them, recap what matters to them, confirm next steps. Sign off with just the user's first name placeholder [Name].
-- Only use facts from the transcript, flags and playbook. Don't invent numbers or promises.`;
+- The email may only state things that were actually said in the TRANSCRIPT, by either side. Facts listed under NEVER SAID IN THE CALL must not appear in the email in any wording, even if they would help. If one is worth sending later, put it in next_steps (e.g. "Send them: <fact>").
+- Don't invent numbers, plans or promises anywhere.`;
+
+// ---------- what was actually said ----------
+
+/** Playbook facts (pitch points, counters, FAQ answers) the user never said in the call. */
+export function unsaidFacts(m: Meeting, s: Session): string[] {
+  const said = s.transcript.filter((l) => l.speaker === 'me').map((l) => l.text).join(' ');
+  const facts = [...m.points.map((p) => p.text), ...m.objections.map((o) => o.response), ...m.faq.map((f) => f.a)];
+  return [...new Set(facts)].filter((f) => overlap(f, said) < 0.5);
+}
+
+/** Unsaid facts the email still mentions (most of the fact's keywords show up in it). */
+export function emailMentionsUnsaid(body: string, unsaid: string[]): string[] {
+  return unsaid.filter((f) => overlap(f, body) >= 0.6);
+}
 
 // ---------- the tracking that was kept off the lens during the call ----------
 
@@ -51,6 +67,7 @@ export async function generateFollowUp(m: Meeting, s: Session): Promise<FollowUp
   if (!hasClaude() || s.transcript.length === 0) return demoFollowUp(m, s, notesCovered, notesMissed, report);
 
   const transcript = s.transcript.map((l) => `${l.speaker}: ${l.text}`).join('\n').slice(-12000);
+  const unsaid = unsaidFacts(m, s);
   const user = `MEETING: ${m.title}
 WITH: ${m.who}
 GOAL: ${m.goal}
@@ -62,17 +79,28 @@ PRE-CALL NOTES BROUGHT UP: ${notesCovered.join('; ') || 'none'}
 PRE-CALL NOTES NOT BROUGHT UP: ${notesMissed.join('; ') || 'none'}
 MOMENTS THE USER FLAGGED: ${s.flags.map((f) => f.text).join(' | ') || 'none'}
 
+NEVER SAID IN THE CALL (keep out of the email; next_steps only):
+${unsaid.map((f) => `- ${f}`).join('\n') || '(none)'}
+
 TRANSCRIPT:
 ${transcript}`;
 
-  const r = await askClaudeJson<ClaudeFollowUp>({
-    model: config.followupModel,
-    system: SYSTEM,
-    user,
-    maxTokens: 16000, // thinking counts toward this, so leave room
-    timeoutMs: 60000,
-    effort: 'medium',
-  });
+  const ask = (extra = '') =>
+    askClaudeJson<ClaudeFollowUp>({
+      model: config.followupModel,
+      system: SYSTEM,
+      user: user + extra,
+      maxTokens: 16000, // thinking counts toward this, so leave room
+      timeoutMs: 60000,
+      effort: 'medium',
+    });
+  let r = await ask();
+  const leaked = emailMentionsUnsaid(r.email?.body || '', unsaid);
+  if (leaked.length) {
+    // One rewrite with the offending facts named; the email must only recap the call.
+    console.log('[closer] follow-up email mentioned things never said, rewriting:', leaked.join(' | '));
+    r = await ask(`\n\nYOUR LAST EMAIL MENTIONED THINGS NEVER SAID IN THE CALL. Remove these from the email (next_steps is fine):\n${leaked.map((f) => `- ${f}`).join('\n')}`);
+  }
   return {
     summary: (r.summary || []).slice(0, 3),
     nextSteps: (r.next_steps || []).slice(0, 4),

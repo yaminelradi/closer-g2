@@ -1,9 +1,14 @@
 // Quick checks that need no API keys: npm test
 import assert from 'node:assert/strict';
-import { AudioChunker, hallucinationReason, roleToSpeaker, SAMPLE_RATE, toWav } from './stt.js';
+import { AudioChunker, hallucinationReason, normalizeGain, roleToSpeaker, SAMPLE_RATE, toWav } from './stt.js';
 import { overlap, strongHits, triggerHit } from './match.js';
-import { clampWords, decideReply, fitSay, matchReply, MAX_SAY_CHARS } from './reply.js';
-import { LENS_WIDTH, liveBodyText } from '../../glasses/src/text.js';
+import { clampWords, decideReply, fitSay, goalAsk, isWrapUp, matchReply, MAX_SAY_CHARS, unsupportedNumbers } from './reply.js';
+import { buildSttPrompt, mergeText, shouldMerge, STT_CONTEXT_CHARS } from './transcript.js';
+import { emailMentionsUnsaid, unsaidFacts } from './followup.js';
+import { buildPracticePrompt, DEFAULT_PERSONA, practiceDue, scriptedLine, type PracticeState } from './practice.js';
+import { config } from './config.js';
+import type { Line, Session } from './types.js';
+import { LENS_WIDTH, liveBodyText, themLines } from '../../glasses/src/text.js';
 import { demoMeeting } from './seed.js';
 
 function tone(ms: number, amp: number) {
@@ -169,5 +174,155 @@ for (const t of [
 // Worst case: 12 long words at the 88-char cap still fit 2 lens lines.
 const worst = fitSay('abcdefghijk '.repeat(12));
 assert.ok(liveBodyText('Hi', worst).split('\n').filter((l) => !l.startsWith('THEM')).filter(Boolean).every((l) => !l.endsWith('...')));
+
+// ================= second live test =================
+
+// A1. Quiet chunks are boosted toward speech level without clipping; loud ones are left alone.
+{
+  const quietPcm = new Int16Array(tone(1000, 300).buffer.slice(0));
+  const { pcm: boosted, gain } = normalizeGain(quietPcm);
+  const level = Math.sqrt(boosted.reduce((a, x) => a + x * x, 0) / boosted.length);
+  assert.ok(gain > 8 && level > 2500 && level < 3500, `quiet chunk boosted to ~3000 RMS (gain ${gain.toFixed(1)}, rms ${Math.round(level)})`);
+  assert.ok(Math.max(...boosted.map(Math.abs)) <= 28000, 'boost never clips');
+  assert.equal(normalizeGain(new Int16Array(tone(500, 8000).buffer.slice(0))).gain, 1, 'loud speech is not turned up or down');
+  assert.equal(normalizeGain(new Int16Array(1600)).gain, 1, 'digital silence is left alone');
+  const spiky = new Int16Array(16000);
+  spiky[100] = 20000;
+  assert.ok(Math.max(...normalizeGain(spiky).pcm.map(Math.abs)) <= 28000, 'a single loud click limits the gain');
+}
+
+// A2. Whisper gets the meeting and the last ~200 chars of conversation as context.
+{
+  const lines: Line[] = Array.from({ length: 30 }, (_, i) => ({ t: i, speaker: i % 2 ? 'me' : 'them', text: `Sentence number ${i} about Closer and pilots.` }));
+  const prompt = buildSttPrompt(demo, lines);
+  assert.ok(prompt.startsWith('Meeting: Pitch: Closer to investors, with TVM Ventures partner.'), prompt);
+  assert.ok(prompt.endsWith('Sentence number 29 about Closer and pilots.'), 'ends with the latest words');
+  assert.ok(prompt.length <= 80 + STT_CONTEXT_CHARS, `about 200 chars of talk (${prompt.length})`);
+  assert.ok(!/^\S*\d+ about/.test(prompt.split('.').slice(2).join('.').trim()) , 'tail starts on a whole word');
+  assert.equal(buildSttPrompt(demo, []), 'Meeting: Pitch: Closer to investors, with TVM Ventures partner.');
+}
+
+// A3. Full whisper-large-v3 by default (configurable with STT_MODEL).
+if (!process.env.STT_MODEL) assert.equal(config.sttModel, 'whisper-large-v3');
+
+// A4. "me" chunks split by a short pause join into one line; finished sentences don't.
+{
+  const t: Line[] = [{ t: 0, speaker: 'me', text: 'Sales reps blank mid-call' }];
+  const prev = { lineIndex: 0, endMs: 5000 };
+  assert.ok(shouldMerge(t, prev, { speaker: 'me', startMs: 6200 }), '1.2 s gap, no full stop: join');
+  assert.ok(!shouldMerge(t, prev, { speaker: 'me', startMs: 6600 }), '1.6 s gap: new line');
+  assert.ok(!shouldMerge(t, prev, { speaker: 'them', startMs: 5500 }), 'only "me" chunks join');
+  assert.ok(!shouldMerge([{ t: 0, speaker: 'me', text: 'We lose the deal.' }], prev, { speaker: 'me', startMs: 5500 }), 'ended with "." : new line');
+  assert.ok(!shouldMerge([{ t: 0, speaker: 'me', text: 'Is it live?' }], prev, { speaker: 'me', startMs: 5500 }), 'ended with "?" : new line');
+  assert.ok(!shouldMerge([...t, { t: 1, speaker: 'them', text: 'Go on' }], prev, { speaker: 'me', startMs: 5500 }), 'client spoke in between: new line');
+  assert.ok(!shouldMerge(t, null, { speaker: 'me', startMs: 5500 }));
+  assert.equal(mergeText('Sales reps blank mid-call', 'And lose the deal.'), 'Sales reps blank mid-call and lose the deal.');
+  assert.equal(mergeText('So,', 'I think so.'), 'So I think so.', '"I" stays capitalized');
+}
+// The chunker reports audio timing for that: voiced span in ms since the call started.
+{
+  const timing = new AudioChunker('me');
+  const got: ReturnType<typeof timing.push> = [];
+  for (let i = 0; i < 25; i++) got.push(...timing.push(room(100), 'unknown'));
+  for (let i = 0; i < 10; i++) got.push(...timing.push(quietSpeech(100), 'unknown'));
+  for (let i = 0; i < 10; i++) got.push(...timing.push(room(100), 'unknown'));
+  assert.equal(got.length, 1);
+  assert.equal(got[0].startMs, 2500);
+  assert.equal(got[0].endMs, 3500);
+  assert.ok(got[0].strongVoicedMs >= 900, `quiet speech over room noise counts as clear speech (${got[0].strongVoicedMs})`);
+}
+
+// A5. Standalone "Thank you." / "Thanks." / "Bye." / "You." need 600 ms of clear speech.
+for (const w of ['Thank you.', 'Thanks.', 'Bye.', 'You.', 'thank you', 'Bye!']) {
+  assert.ok(hallucinationReason(w, 500), `"${w}" from 500 ms is dropped`);
+  assert.equal(hallucinationReason(w, 600), null, `"${w}" from 600 ms of clear speech is kept`);
+}
+assert.equal(hallucinationReason('Thank you, that makes sense.', 300), null, 'only standalone sign-offs are suspect');
+assert.equal(hallucinationReason('Okay.', 300), null, '"Okay." is a real answer');
+// Whisper echoing its context prompt over faint noise (seen live: "Pitch is a", "Pitch is a pitch is a").
+{
+  const ctx = 'Meeting: Pitch: Closer to investors, with TVM Ventures partner.';
+  assert.ok(hallucinationReason('Pitch is a', 300, ctx), '"Pitch is a" over noise is an echo of the meeting title');
+  assert.ok(hallucinationReason('Pitch.', 300, ctx), 'a bare echo of the meeting title is dropped');
+  assert.ok(hallucinationReason('Closer to investors.', 1000, ctx), 'echo with little clear speech is dropped');
+  assert.ok(hallucinationReason('Pitch is a pitch is a', 100, ctx), 'a looping phrase is dropped');
+  assert.equal(hallucinationReason('Closer to investors.', 2000, ctx), null, 'the same words with real speech behind them are kept');
+  assert.equal(hallucinationReason('We help sales reps close more deals.', 400, ctx), null, 'new words are never an echo');
+}
+
+// B6. Next steps / wrap-up: SAY asks for the meeting goal.
+for (const q of ['So what are the next steps?', "What's next?", 'Where do we go from here?', 'What do you need from us?', "We're out of time, let's wrap this up."]) {
+  assert.ok(isWrapUp(q), `wrap-up: "${q}"`);
+}
+for (const q of ["Isn't the market tiny?", 'How do you make money?', 'Next, tell me about the team.']) assert.ok(!isWrapUp(q), `not a wrap-up: "${q}"`);
+assert.equal(goalAsk('Get a follow-up call this week'), 'Can we get a follow-up call this week?');
+assert.equal(goalAsk('Book a paid pilot.'), 'Can we book a paid pilot?');
+assert.ok(goalAsk('').length > 0);
+
+// B7. A Claude reply with a number that isn't in the playbook or the call is made up.
+{
+  const sources = 'Gong hit a $7B valuation. $20 per seat per month. Ask: pilot with 10 sales teams. About 2 to 4 seconds';
+  assert.deepEqual(unsupportedNumbers('Gong hit a $7B valuation.', sources), []);
+  assert.deepEqual(unsupportedNumbers('Pilot with 10 sales teams at $20 a seat.', sources), []);
+  assert.deepEqual(unsupportedNumbers('We raised $2M and have 40 customers.', sources), ['$2M', '40']);
+  assert.deepEqual(unsupportedNumbers('No numbers here.', sources), []);
+}
+
+// C8. The follow-up email only recaps what was said; unsaid playbook facts are flagged.
+{
+  const call = {
+    transcript: [
+      { t: 0, speaker: 'them', text: "Isn't the market tiny? Nobody wears glasses." },
+      { t: 1, speaker: 'me', text: 'Every sales team is the market. Gong hit a $7B valuation.' },
+      { t: 2, speaker: 'me', text: 'Sales reps blank mid-call and lose the deal.' },
+    ],
+  } as unknown as Session;
+  const unsaid = unsaidFacts(demo, call);
+  assert.ok(unsaid.includes('Also runs on phone mic. G2 is the best version'), 'never said: phone mic');
+  assert.ok(!unsaid.includes('Problem: you blank mid-call and lose the deal'), 'said: the problem');
+  assert.ok(!unsaid.includes('Market: every sales team, Gong hit a $7B valuation'), 'said: the market');
+  const leaky = 'Hi, thanks for today. As I mentioned, Closer also runs on a phone mic, and G2 is the best version.';
+  assert.deepEqual(emailMentionsUnsaid(leaky, unsaid), ['Also runs on phone mic. G2 is the best version']);
+  assert.deepEqual(emailMentionsUnsaid('Hi, thanks for your time. Every sales team is the market.', unsaid), []);
+}
+
+// D. Practice mode: when the client speaks.
+{
+  const base: PracticeState = {
+    on: true, live: true, busy: false, sttPending: 0, inSpeech: false,
+    now: 10_000, startedAt: 0, muteUntil: 0, transcript: [], lastActivityAt: 0,
+  };
+  assert.equal(practiceDue({ ...base, now: 2500 }), null, 'not during the 2 s calibration');
+  assert.equal(practiceDue({ ...base, now: 3000 }), 'opening', 'opens ~3 s into the call');
+  assert.equal(practiceDue({ ...base, on: false }), null, 'off: never speaks');
+  const afterMe = { ...base, transcript: [{ speaker: 'them', bot: true }, { speaker: 'me' }] as Line[], lastActivityAt: 9000 };
+  assert.equal(practiceDue(afterMe), null, 'waits until the user has been quiet 1.5 s');
+  assert.equal(practiceDue({ ...afterMe, lastActivityAt: 8500 }), 'normal', 'answers after 1.5 s of quiet');
+  assert.equal(practiceDue({ ...afterMe, lastActivityAt: 0, inSpeech: true }), null, 'never talks over the user');
+  assert.equal(practiceDue({ ...afterMe, lastActivityAt: 0, sttPending: 1 }), null, 'waits for the last words to be transcribed');
+  assert.equal(practiceDue({ ...afterMe, lastActivityAt: 0, muteUntil: 20_000 }), null, 'not while its voice is playing');
+  assert.equal(practiceDue({ ...base, transcript: [{ speaker: 'them', bot: true }] as Line[] }), null, 'waits for the user to answer');
+  const exchanges = (n: number) => Array.from({ length: n }, () => [{ speaker: 'them', bot: true }, { speaker: 'me' }]).flat() as Line[];
+  assert.equal(practiceDue({ ...base, transcript: exchanges(6) }), 'wrap-up', 'after 6 exchanges: asks about next steps');
+  assert.equal(practiceDue({ ...base, transcript: exchanges(7) }), 'closing');
+  assert.equal(practiceDue({ ...base, transcript: exchanges(8) }), null, 'then stops');
+  const prompt = buildPracticePrompt(demo, DEFAULT_PERSONA, [], 'opening');
+  assert.match(prompt, /skeptical VC from TVM Ventures/);
+  assert.match(prompt, /STAGE: opening/);
+  assert.match(scriptedLine(demo, [], 'wrap-up'), /next steps/, 'demo-mode script also wraps up');
+}
+
+// Long client lines (practice mode makes plenty): THEM shows the question they ended on.
+{
+  const long = "Thanks for coming in. I've got about fifteen minutes, so skip the vision slide. What do you actually do, and who's paying you for it today?";
+  const shown = themLines(long);
+  assert.ok(shown.length <= 2, JSON.stringify(shown));
+  assert.ok(shown.join(' ').endsWith("who's paying you for it today?"), `ends with the question: ${JSON.stringify(shown)}`);
+  assert.ok(shown[0].startsWith('THEM: ...'), 'marks that the start was cut');
+  assert.deepEqual(themLines("Isn't the market tiny?"), ["THEM: Isn't the market tiny?"], 'short lines are unchanged');
+  const oneLong = 'So walk me through exactly how a rep is supposed to glance at a tiny green lens in the middle of a tense negotiation without losing the thread of what the buyer is saying to them';
+  const t = themLines(oneLong);
+  assert.ok(t.length <= 2 && t.join(' ').endsWith('saying to them'), `one long sentence keeps its end: ${JSON.stringify(t)}`);
+}
 
 console.log('selftest ok');

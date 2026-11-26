@@ -1,9 +1,14 @@
 import { askClaudeJson } from './claude.js';
 import { config, hasClaude, hasStt } from './config.js';
 import { overlap, strongHits } from './match.js';
-import { decideReply, FALLBACK_SAY, fitSay, matchReply, MAX_SAY_WORDS, type ReplyHit } from './reply.js';
-import { AudioChunker, transcribe, type MicLog, type Utterance } from './stt.js';
+import { decideReply, FALLBACK_SAY, fitSay, goalAsk, isWrapUp, matchReply, MAX_SAY_WORDS, unsupportedNumbers, type ReplyHit } from './reply.js';
+import { AudioChunker, MIN_CLEAR_SPEECH_TO_SEND_MS, transcribe, type MicLog, type Utterance } from './stt.js';
 import { meetings, newId, save, sessions } from './store.js';
+import { buildSttPrompt, mergeText, shouldMerge, type MeChunk } from './transcript.js';
+import {
+  buildPracticePrompt, DEFAULT_PERSONA, estimatedSpeechMs, MUTE_TAIL_MS, practiceDue, PRACTICE_SYSTEM, scriptedLine,
+  type Stage,
+} from './practice.js';
 import type { Line, Meeting, ReplySource, Session, Speaker } from './types.js';
 import { generateFollowUp } from './followup.js';
 
@@ -14,7 +19,14 @@ import { generateFollowUp } from './followup.js';
 interface Runtime {
   chunker: AudioChunker;
   sttChain: Promise<void>;
+  sttPending: number; // chunks sent to speech-to-text and not back yet
   replySeq: number; // bumps on every client line; stale Claude replies are dropped
+  lastMe: MeChunk | null; // for joining "me" chunks split by a short pause
+  lastVoicedAt: number; // wall clock of the last mic frame inside speech
+  lastMeLineAt: number; // wall clock of the last "me" line
+  muteUntil: number; // ignore mic audio until then (practice client voice playing)
+  practiceTimer?: ReturnType<typeof setInterval>;
+  practiceBusy: boolean;
 }
 
 const runtimes = new Map<string, Runtime>();
@@ -27,7 +39,17 @@ const micLog: MicLog = (kind, msg) => {
 function rt(id: string): Runtime {
   let r = runtimes.get(id);
   if (!r) {
-    r = { chunker: new AudioChunker(config.micUnknownAs, micLog), sttChain: Promise.resolve(), replySeq: 0 };
+    r = {
+      chunker: new AudioChunker(config.micUnknownAs, micLog),
+      sttChain: Promise.resolve(),
+      sttPending: 0,
+      replySeq: 0,
+      lastMe: null,
+      lastVoicedAt: 0,
+      lastMeLineAt: 0,
+      muteUntil: 0,
+      practiceBusy: false,
+    };
     runtimes.set(id, r);
   }
   return r;
@@ -43,6 +65,9 @@ export function startSession(meeting: Meeting): Session {
   if (live) {
     live.status = 'done';
     live.endedAt = Date.now();
+    const old = runtimes.get(live.id);
+    if (old?.practiceTimer) clearInterval(old.practiceTimer);
+    runtimes.delete(live.id);
   }
   const s: Session = {
     id: newId('s'),
@@ -59,7 +84,8 @@ export function startSession(meeting: Meeting): Session {
     talkMs: { me: 0, them: 0 },
   };
   sessions.add(s);
-  rt(s.id);
+  const r = rt(s.id);
+  r.practiceTimer = setInterval(() => practiceTick(s), 250);
   log('session started', s.id, meeting.title);
   return s;
 }
@@ -68,6 +94,7 @@ export async function endSession(s: Session) {
   if (s.status !== 'live') return;
   s.status = 'ending';
   const r = rt(s.id);
+  if (r.practiceTimer) clearInterval(r.practiceTimer);
   r.replySeq++; // ignore any reply still being written
   const tail = r.chunker.flush(); // speech still in the buffer when the call ends
   s.talkMs = { ...r.chunker.talkMs };
@@ -94,7 +121,13 @@ export function ingestAudio(s: Session, bytes: Buffer, role: 'self' | 'other' | 
     return;
   }
   const r = rt(s.id);
+  if (Date.now() < r.muteUntil) {
+    // Practice mode: the client's voice is playing through the speakers. Don't transcribe it as "me".
+    micLog('level', `ignored ${Math.round(bytes.byteLength / 32)} ms of mic audio while the practice client speaks`);
+    return;
+  }
   const ready = r.chunker.push(bytes, role);
+  if (r.chunker.inSpeech) r.lastVoicedAt = Date.now();
   s.talkMs = { ...r.chunker.talkMs };
   if (!hasStt()) return;
   for (const u of ready) enqueueTranscription(s, u);
@@ -102,22 +135,48 @@ export function ingestAudio(s: Session, bytes: Buffer, role: 'self' | 'other' | 
 
 function enqueueTranscription(s: Session, u: Utterance) {
   const r = rt(s.id);
+  if (u.strongVoicedMs < MIN_CLEAR_SPEECH_TO_SEND_MS) {
+    micLog('drop', `dropped ${Math.round(u.pcm.length / 16)} ms chunk: only ${u.strongVoicedMs} ms of clear speech (needs ${MIN_CLEAR_SPEECH_TO_SEND_MS}), not worth sending`);
+    return;
+  }
+  const m = meetings.get(s.meetingId);
+  r.sttPending++;
   r.sttChain = r.sttChain.then(async () => {
     try {
-      const text = await transcribe(u.pcm, u.voicedMs, micLog);
-      if (text) addLine(s, u.speaker, text);
+      const prompt = m ? buildSttPrompt(m, s.transcript) : undefined;
+      const text = await transcribe(u.pcm, { prompt, clearSpeechMs: u.strongVoicedMs, log: micLog });
+      if (!text) return;
+      if (shouldMerge(s.transcript, r.lastMe, u)) {
+        const line = s.transcript[r.lastMe!.lineIndex];
+        line.text = mergeText(line.text, text);
+        r.lastMe!.endMs = u.endMs;
+        r.lastMeLineAt = Date.now();
+        log(`me (joined): ${line.text}`);
+        if (m) trackInBackground(m, s, line);
+        save();
+        return;
+      }
+      addLine(s, u.speaker, text);
+      r.lastMe = u.speaker === 'me' ? { lineIndex: s.transcript.length - 1, endMs: u.endMs } : null;
     } catch (e) {
       micLog('drop', `dropped ${Math.round(u.pcm.length / 16)} ms chunk: speech-to-text failed: ${String(e).slice(0, 200)}`);
       s.error = String(e);
+    } finally {
+      r.sttPending--;
     }
   });
 }
 
-export function addLine(s: Session, speaker: Speaker, text: string) {
+export function addLine(s: Session, speaker: Speaker, text: string, opts: { bot?: boolean } = {}) {
   if (s.status !== 'live' && s.status !== 'ending') return;
-  const line: Line = { t: Date.now() - s.startedAt, speaker, text: text.trim() };
+  const line: Line = { t: Date.now() - s.startedAt, speaker, text: text.trim(), ...(opts.bot ? { bot: true } : {}) };
   if (!line.text) return;
   s.transcript.push(line);
+  const r = runtimes.get(s.id);
+  if (r) {
+    if (speaker === 'me') r.lastMeLineAt = Date.now();
+    else r.lastMe = null; // a client line ends any "me" sentence in progress
+  }
   log(`${speaker}: ${line.text}`);
   const m = meetings.get(s.meetingId);
   if (!m) return;
@@ -166,6 +225,9 @@ function respondTo(m: Meeting, s: Session, lineIndex: number) {
   const line = s.transcript[lineIndex];
   const usedNotes = new Set(s.replyHistory.filter((x) => x.source === 'note' && x.ref).map((x) => x.ref!));
 
+  // Next steps / wrap-up: always ask for the meeting goal, word for word. No Claude needed.
+  if (isWrapUp(line.text)) return setReply(s, lineIndex, 'goal', goalAsk(m.goal));
+
   // Demo mode: the keyword playbook is all we have, notes included.
   if (!hasClaude()) {
     const hit = matchReply(m, line.text, { notes: true, usedNoteIds: usedNotes });
@@ -184,6 +246,11 @@ function respondTo(m: Meeting, s: Session, lineIndex: number) {
       const out = await claudeReply(m, s, lineIndex, hit, usedNotes);
       if (seq !== r.replySeq || s.status !== 'live') return; // client spoke again or call ended
       log(`claude: client asks "${out.clientAsks}" | playbook answers it: ${out.playbookAnswersIt}`);
+      const invented = unsupportedNumbers(out.say, playbookText(m, s));
+      if (invented.length) {
+        log(`claude reply dropped, numbers not in playbook or call: ${invented.join(', ')} | "${out.say}"`);
+        out.say = '';
+      }
       const decision = decideReply(hit, out);
       if (decision === 'fallback') setReply(s, lineIndex, 'fallback', FALLBACK_SAY);
       else if (decision === 'replace' && fitSay(out.say) !== s.reply?.text) {
@@ -207,7 +274,7 @@ interface ClaudeSayReply {
   notes_brought_up?: string[];
 }
 
-const SAY_SYSTEM = `You are Closer, a live wingman for sales calls and pitches. The user wears smart glasses with a tiny screen. When the client says something, you give the user ONE short line to say back, read in a one-second glance.
+const SAY_SYSTEM = `You are a live wingman for sales calls and pitches. The user wears smart glasses with a tiny screen. When the client says something, you give the user ONE short line to say back, readable at a glance. These instructions are not facts about the user's product: product facts come only from the meeting info, playbook and transcript in the message.
 
 "me" is the user, "them" is the client, "?" is unknown (usually the client).
 
@@ -221,7 +288,9 @@ playbook_answers_it: only when a PLAYBOOK REPLY is shown. true only if that repl
 Rules for "say" (always write one, even when playbook_answers_it is true):
 - Answer ONLY the line under CLIENT JUST SAID. Earlier lines are context; never answer an earlier question again.
 - A natural reply in the user's voice that moves toward the meeting goal.
-- Only state facts found in the pitch points, objection counters, FAQ or meeting info. Don't invent numbers, features, technical details or promises.
+- Only state facts found in the pitch points, objection counters, FAQ, meeting info, or what the user ("me") said in this call. Never add anything else: no extra plans, uses of money, hiring, features, customers, numbers, timelines or promises. A short true reply beats a fuller invented one.
+- Never state the user's traction, customers, revenue, funding, team or company stage unless the playbook or the user said it. What the client claims about the user is not a fact. If asked and the playbook has no answer, say "Good question, I'll follow up on <topic>".
+- If the client asks about next steps or is wrapping up, the reply asks for the GOAL directly (e.g. GOAL "Get a follow-up call this week" -> "Can we book a follow-up call this week?"). Never offer something else instead.
 - Answer client_asks directly, with the most relevant fact from the pitch points, FAQ or objection counters. If playbook_answers_it is false, do NOT restate or reword the playbook reply: it was rejected because it misses the question. E.g. for "isn't the market tiny?" answer with a market fact, not a hardware point.
 - Pre-call notes: use one only if it truly fits what the client is talking about right now. A shared word is not enough (e.g. "first ten customers" has nothing to do with "privacy-first tools"). If you use one, work it in naturally and set note_id to its id. Otherwise note_id is null. Never use a note marked (already suggested).
 - If they asked something the playbook can't answer: "Good question, I'll follow up on <topic>".
@@ -288,6 +357,84 @@ ${line.text}`;
     playbookAnswersIt: Boolean(shown && reply.playbook_answers_it === true),
     clientAsks: String(reply.client_asks || ''),
   };
+}
+
+// ---------- practice mode: Claude plays the client ----------
+
+export function setPractice(s: Session, on: boolean, persona?: string) {
+  const name = (persona ?? s.practice?.persona ?? DEFAULT_PERSONA).trim().slice(0, 120) || DEFAULT_PERSONA;
+  s.practice = { on, persona: name };
+  log(`practice ${on ? 'on' : 'off'}: ${name}`);
+  save();
+}
+
+/** The prep page reports when the client's voice starts and stops, so the mic ignores it. */
+export function botVoice(s: Session, speaking: boolean) {
+  const r = runtimes.get(s.id);
+  if (!r) return;
+  r.muteUntil = speaking ? Date.now() + 30_000 : Date.now() + MUTE_TAIL_MS; // 30 s cap if "stopped" never arrives
+}
+
+function practiceTick(s: Session) {
+  const r = runtimes.get(s.id);
+  const m = meetings.get(s.meetingId);
+  if (!r || !m) return;
+  const now = Date.now();
+  const stage = practiceDue({
+    on: Boolean(s.practice?.on),
+    live: s.status === 'live',
+    busy: r.practiceBusy,
+    sttPending: r.sttPending,
+    inSpeech: r.chunker.inSpeech,
+    now,
+    startedAt: s.startedAt,
+    muteUntil: r.muteUntil,
+    transcript: s.transcript,
+    lastActivityAt: Math.max(r.lastVoicedAt, r.lastMeLineAt),
+  });
+  if (stage) void speakAsClient(s, m, r, stage);
+}
+
+async function speakAsClient(s: Session, m: Meeting, r: Runtime, stage: Stage) {
+  r.practiceBusy = true;
+  const before = s.transcript.length;
+  let text = '';
+  try {
+    if (hasClaude()) {
+      const out = await askClaudeJson<{ line?: string }>({
+        model: config.followupModel,
+        system: PRACTICE_SYSTEM,
+        user: buildPracticePrompt(m, s.practice?.persona || DEFAULT_PERSONA, s.transcript, stage),
+        maxTokens: 2000,
+        timeoutMs: 20000,
+        effort: 'low',
+      });
+      text = String(out.line || '').trim().replace(/^["']|["']$/g, '');
+    }
+  } catch (e) {
+    log('practice client error', String(e));
+  }
+  if (!text) text = scriptedLine(m, s.transcript, stage);
+  // The user started talking again while Claude was writing: let them finish first.
+  const interrupted = s.transcript.length !== before || r.chunker.inSpeech;
+  if (!interrupted && s.status === 'live' && s.practice?.on) {
+    r.muteUntil = Date.now() + estimatedSpeechMs(text); // until the browser says it's speaking
+    log(`practice client [${stage}]`);
+    addLine(s, 'them', text, { bot: true });
+  }
+  r.practiceBusy = false;
+}
+
+/** Everything a reply may draw facts from: the playbook and the call so far. */
+function playbookText(m: Meeting, s: Session): string {
+  return [
+    m.title, m.who, m.goal,
+    ...m.points.map((p) => p.text),
+    ...m.objections.map((o) => o.response),
+    ...m.faq.map((f) => `${f.q} ${f.a}`),
+    ...m.notes.map((n) => n.text),
+    ...s.transcript.map((l) => l.text),
+  ].join('\n');
 }
 
 // ---------- compact view for the glasses ----------

@@ -61,6 +61,8 @@
     height: 220px; overflow: auto; font: 13px/1.5 var(--mono); }
   .transcript .me { color: var(--green); }
   .transcript .them { color: #9ecbff; }
+  .toggle { display: flex; align-items: center; gap: 8px; color: var(--text); font-size: 14px; cursor: pointer; }
+  .toggle input { width: auto; margin: 0; }
   .say { display: grid; grid-template-columns: 110px 1fr auto; gap: 8px; margin-top: 8px; }
   .card { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 14px 16px; margin-top: 12px; }
   .card h3 { margin: 0 0 8px; font-size: 13px; color: var(--dim); font-weight: 500; }
@@ -147,6 +149,11 @@
         <div>
           <h2>Controls</h2>
           <div class="actions" style="margin-top:0"><button id="flag-btn">Flag moment</button><button class="danger" id="end-btn">End call</button></div>
+          <h2>Practice mode</h2>
+          <label class="toggle"><input type="checkbox" id="pr-on" /> Claude plays the client and speaks out loud</label>
+          <label>Client persona</label>
+          <input id="pr-persona" value="skeptical VC from TVM Ventures" />
+          <p class="muted" id="pr-status">Off. Turn it on to rehearse: the client opens about 3 s into the call and answers about 1.5 s after you stop talking. Keep this page open, its voice is the client.</p>
           <p class="muted">The lens shows only what they just said and what to say back.
           Pitch points, notes, objections and talk time are tracked in the background
           and shown in the report after the call.</p>
@@ -289,9 +296,89 @@ $('start-btn').onclick = async () => {
 
 // ---------- live + after ----------
 
+// ---------- practice mode ----------
+
+const PR_KEY = 'closer.practice';
+const DEFAULT_PERSONA = 'skeptical VC from TVM Ventures';
+const prSaved = () => { try { return JSON.parse(localStorage.getItem(PR_KEY) || '{}'); } catch { return {}; } };
+const prSave = (v) => { try { localStorage.setItem(PR_KEY, JSON.stringify(v)); } catch { /* private window */ } };
+let voiceOn = false;
+const spoken = {}; // session id -> transcript lines already handled, so old lines never replay
+
+{
+  const saved = prSaved();
+  $('pr-on').checked = !!saved.on;
+  $('pr-persona').value = saved.persona || DEFAULT_PERSONA;
+}
+
+function warmVoice() {
+  // Browsers only allow speech after a click; a silent utterance unlocks it.
+  if (!('speechSynthesis' in window)) return;
+  const u = new SpeechSynthesisUtterance(' ');
+  u.volume = 0;
+  speechSynthesis.speak(u);
+}
+
+async function sendPractice() {
+  const on = $('pr-on').checked;
+  const persona = $('pr-persona').value.trim() || DEFAULT_PERSONA;
+  prSave({ on, persona });
+  if (on) warmVoice(); else if ('speechSynthesis' in window) speechSynthesis.cancel();
+  if (viewSession && view === 'live') await api(`/sessions/${viewSession}/practice`, { method: 'POST', body: { on, persona } });
+  refresh();
+}
+$('pr-on').onchange = sendPractice;
+$('pr-persona').onchange = sendPractice;
+
+function pickVoice() {
+  const voices = speechSynthesis.getVoices().filter((v) => /^en[-_]/i.test(v.lang));
+  return voices.find((v) => /Daniel|Alex|Google US English/i.test(v.name)) || voices[0] || null;
+}
+
+function speakLine(sessionId, text) {
+  if (!('speechSynthesis' in window)) return;
+  const u = new SpeechSynthesisUtterance(text);
+  const v = pickVoice();
+  if (v) u.voice = v;
+  u.rate = 1.05;
+  const tell = (speaking) => api(`/sessions/${sessionId}/bot-voice`, { method: 'POST', body: { speaking } }).catch(() => {});
+  u.onstart = () => { voiceOn = true; tell(true); };
+  u.onend = u.onerror = () => { voiceOn = false; tell(false); };
+  speechSynthesis.speak(u);
+}
+
+/** Speak practice-client lines that arrived since the last poll. */
+function speakNewClientLines(s) {
+  if (!(s.id in spoken)) { spoken[s.id] = s.transcript.length; return; }
+  for (let i = spoken[s.id]; i < s.transcript.length; i++) {
+    if (s.transcript[i].bot && s.status === 'live') speakLine(s.id, s.transcript[i].text);
+  }
+  spoken[s.id] = s.transcript.length;
+}
+
+function renderPractice(s) {
+  const p = s.practice;
+  if (p && document.activeElement !== $('pr-persona')) {
+    $('pr-on').checked = p.on;
+    $('pr-persona').value = p.persona;
+  }
+  const last = s.transcript[s.transcript.length - 1];
+  $('pr-status').textContent = !p?.on
+    ? 'Off. Turn it on to rehearse: the client opens about 3 s into the call and answers about 1.5 s after you stop talking. Keep this page open, its voice is the client.'
+    : voiceOn ? 'Client is speaking… (your mic is ignored until it finishes)'
+    : !last ? 'Client opens about 3 s into the call…'
+    : last.speaker === 'me' ? 'Your turn. The client answers about 1.5 s after you stop.'
+    : 'Waiting for your answer.';
+}
+
 async function openSession(id) {
   viewSession = id;
   const s = await api('/sessions/' + id);
+  // A new call with practice switched on last time: turn it on for this call too.
+  if (s.status === 'live' && !s.practice && prSaved().on) {
+    await api(`/sessions/${id}/practice`, { method: 'POST', body: { on: true, persona: prSaved().persona || DEFAULT_PERSONA } });
+    s.practice = { on: true, persona: prSaved().persona || DEFAULT_PERSONA };
+  }
   show(s.status === 'done' ? 'after' : 'live');
   renderSession(s);
   loadSessions();
@@ -314,8 +401,11 @@ function renderSession(s) {
     const atBottom = tr.scrollTop + tr.clientHeight >= tr.scrollHeight - 20;
     tr.innerHTML = s.transcript.map((l) => `<div class="${l.speaker === 'me' ? 'me' : l.speaker === 'them' ? 'them' : ''}">${l.speaker}: ${esc(l.text)}</div>`).join('') || '<span class="muted">Waiting for speech…</span>';
     if (atBottom) tr.scrollTop = tr.scrollHeight;
+    renderPractice(s);
+    speakNewClientLines(s);
     return;
   }
+  if ('speechSynthesis' in window && voiceOn) speechSynthesis.cancel();
   // done
   $('a-title').textContent = m.title;
   const f = s.followup;

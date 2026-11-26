@@ -5,7 +5,8 @@ export const config = {
   followupModel: process.env.CLAUDE_FOLLOWUP_MODEL || 'claude-sonnet-5-5',
   sttKey: process.env.STT_API_KEY || '',
   sttBaseUrl: (process.env.STT_BASE_URL || 'https://api.groq.com/openai/v1').replace(/\/$/, ''),
-  sttModel: process.env.STT_MODEL || 'whisper-large-v3-turbo',
+  // Full large-v3: slower than turbo but noticeably more accurate on quiet, accented speech.
+  sttModel: process.env.STT_MODEL || 'whisper-large-v3',
   // Who mic audio with speakerRole "unknown" belongs to. Real G2 tags self/other;
   // the simulator sends "unknown", so set "me" to test speaking as the wearer.
   micUnknownAs: parseMicUnknownAs(process.env.MIC_UNKNOWN_AS),

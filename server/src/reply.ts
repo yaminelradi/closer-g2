@@ -95,3 +95,46 @@ export function decideReply(shown: ReplyHit | null, v: ClaudeVerdict): 'keep' | 
   if (v.say) return 'replace';
   return shown ? 'keep' : 'fallback';
 }
+
+// ---------- wrap-ups: always push for the meeting goal ----------
+
+const WRAP_UP = [
+  /\bnext steps?\b/i,
+  /\bwhat('s| is| are)? (the )?next\b/i,
+  /\bwhere do we go from here\b/i,
+  /\bhow (do|should|shall) we (proceed|move forward|continue)\b/i,
+  /\bwhat (do|would) you (need|want) from (me|us)\b/i,
+  /\bwhat('s| is) (the|your) ask\b/i,
+  /\b(we're|we are|i'm|i am) (out of|running out of|short on) time\b/i,
+  /\b(let's|let us) (wrap|stay in touch|keep in touch)\b/i,
+  /\bwrap (this|it|things) up\b/i,
+  /\bhow can (i|we) help\b/i,
+];
+
+/** The client is asking about next steps or closing the meeting. */
+export function isWrapUp(text: string): boolean {
+  return WRAP_UP.some((r) => r.test(text));
+}
+
+/** Turn the meeting goal into the ask: "Get a follow-up call this week" -> "Can we get a follow-up call this week?" */
+export function goalAsk(goal: string): string {
+  const g = goal.trim().replace(/[.!?]+$/, '');
+  if (!g) return 'What would a good next step look like for you?';
+  if (/^(can|could|would|will|shall) /i.test(g)) return `${g}?`;
+  return fitSay(`Can we ${g[0].toLowerCase()}${g.slice(1)}?`);
+}
+
+// ---------- no invented facts ----------
+
+/**
+ * Numbers in a reply that appear nowhere in the playbook or the conversation.
+ * A reply with one is made up ("$2M seed", "40 customers") and must not be shown.
+ */
+export function unsupportedNumbers(say: string, sources: string): string[] {
+  const norm = (x: string) => x.replace(/[$,]/g, '').toLowerCase();
+  const known = new Set((sources.match(/\$?\d[\d,.]*\s*(?:[kmb]\b|%)?/gi) || []).map(norm));
+  const known2 = norm(sources);
+  return (say.match(/\$?\d[\d,.]*\s*(?:[kmb]\b|%)?/gi) || [])
+    .map((n) => n.trim().replace(/[.,]$/, ''))
+    .filter((n) => !known.has(norm(n)) && !known2.includes(norm(n)));
+}

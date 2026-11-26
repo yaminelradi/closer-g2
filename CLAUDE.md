@@ -7,10 +7,25 @@ Hackathon entry for Heads Up (Even Realities G2). Deadline: Nov 29 2026, 23:59 D
 - `glasses/` Vite + TypeScript Even Hub app. `src/display.ts` wraps the SDK (and a browser preview fallback), `src/main.ts` is the screen state machine, `src/api.ts` calls the server.
 
 ## Live screen
-- During a call the lens shows only: header = timer (`2:13`), body = `THEM:` last client line (`them` or `?`, max 2 lines) + `SAY:` one suggested reply (one sentence, max 12 words / 88 chars via `fitSay` in `reply.ts`, max 2 lines; lens layout in `glasses/src/text.ts`), footer = `Tap: flag | Double: end`. Before the client speaks the body is `Listening...`.
+- During a call the lens shows only: header = timer (`2:13`), body = `THEM:` last client line (`them` or `?`, max 2 lines; when longer, `themLines` shows its last sentences with a leading "...", since the question comes at the end) + `SAY:` one suggested reply (one sentence, max 12 words / 88 chars via `fitSay` in `reply.ts`, max 2 lines; lens layout in `glasses/src/text.ts`), footer = `Tap: flag | Double: end`. Before the client speaks the body is `Listening...`.
+- Wrap-ups first: if the client line asks about next steps or wraps up (`isWrapUp` in `reply.ts`), SAY = `goalAsk(meeting.goal)` ("Can we get a follow-up call this week?"), no Claude call.
 - Reply per client line (`respondTo` in `engine.ts`). Claude on: objection counter or FAQ answer shows instantly by keyword, then Claude is always asked. It states what the client really asks (`client_asks`) and whether the instant reply answers that (`playbook_answers_it`); if not, its reply replaces the instant one (`decideReply` in `reply.ts`). It also decides if a pre-call note truly fits (`note_id`). Notes are never keyword-matched with Claude on (too loose: "first ten customers" hit "privacy-first tools"). Demo mode (no Claude key): keyword objection > FAQ > note, else `Keep going`.
 - SAY stays until the client says something new. No expiry, no timers, no reminder/pace/next-point cues.
 - Points covered, notes brought up, objections handled and talk ratio are tracked silently and land in `followup.report`. The glasses after-screen shows 3 summary lines + `Click: approve follow-up`. The prep page shows the full report and mirrors the THEM/SAY lens live.
+
+- SAY facts come only from the playbook and the call. `unsupportedNumbers` drops a Claude reply with a number found in neither.
+- Follow-up email (`followup.ts`): only what was said in the call. `unsaidFacts` lists playbook facts the user never said; they're passed as NEVER SAID and, if the email still mentions one (`emailMentionsUnsaid`), it's rewritten once.
+
+## Transcription (`stt.ts`, `transcript.ts`)
+- Per chunk: `normalizeGain` boosts quiet audio to ~3000 RMS (max x12, no clipping). Whisper `prompt` = meeting title + who + last ~200 chars of transcript (`buildSttPrompt`). Default model `whisper-large-v3` (`STT_MODEL`).
+- "me" chunks within 1.5 s whose previous line didn't end in . ? ! are joined into one line (`shouldMerge`). Utterances carry `startMs`/`endMs` of voiced audio.
+- Standalone "Thank you." / "Thanks." / "Bye." / "You." are dropped unless the chunk had 600 ms of clear speech (frames over 2x threshold).
+- Chunks with under 200 ms of clear speech aren't sent to Whisper (boosted noise makes it echo its prompt). With under 1.5 s of clear speech, a transcript made only of prompt content words ("Pitch is a") or a looping phrase is dropped.
+
+## Practice mode (`practice.ts`)
+- Prep page live view: toggle + persona (default "skeptical VC from TVM Ventures"), remembered in localStorage and auto-applied to the next call. `POST /api/sessions/:id/practice {on, persona}`.
+- A 250 ms timer per session calls `practiceDue`: opening ~3 s into the call, then a reply after 1.5 s of quiet following a "me" line (never while the user talks, STT is pending or the voice plays). Client line 7 wraps up (next steps), line 8 closes, then it stops. Claude (`CLAUDE_FOLLOWUP_MODEL`, effort low) writes the line; demo mode uses `scriptedLine`.
+- Lines are added as `them` with `bot: true`; the prep page speaks new bot lines with `speechSynthesis` and posts `bot-voice {speaking}`. The mic is ignored while it speaks + 500 ms (and for an estimate from the word count until the page reports in).
 
 ## Facts about the platform
 - Lens: 576x288, monochrome green, text brightness 0..4. Max 12 containers, max 8 text containers, one container must have `isEventCapture: 1`. Text container max 999 bytes.
@@ -28,4 +43,4 @@ Hackathon entry for Heads Up (Even Realities G2). Deadline: Nov 29 2026, 23:59 D
 ## Next steps
 1. Run in the simulator, check text fits on the real lens font, tune lengths in `glasses/src/main.ts`.
 2. Add keys to `server/.env`, test a real spoken call. Speech detection in `server/src/stt.ts` uses an adaptive noise floor (10th percentile of the last 10 s, calibrated on the first 2 s; speech = 3x floor). Set `MIC_DEBUG=1` to log mic level per second; dropped audio is always logged with the reason (`[mic] DROP`).
-3. Record the demo video, push to GitHub, submit.
+3. Rehearse with practice mode, record the demo video, push to GitHub, submit.

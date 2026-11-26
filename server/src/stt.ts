@@ -29,6 +29,11 @@ export interface Utterance {
   pcm: Int16Array;
   speaker: Speaker;
   voicedMs: number;
+  /** Frames well above the threshold (2x): real speech, not a noise bump. */
+  strongVoicedMs: number;
+  /** First and last voiced moment, in ms of mic audio since the call started. */
+  startMs: number;
+  endMs: number;
 }
 
 /** Debug output: "level" once per second of audio, "drop" whenever audio is thrown away. */
@@ -47,7 +52,7 @@ function rms(samples: Int16Array) {
   return Math.sqrt(sum / Math.max(1, samples.length));
 }
 
-interface Frame { pcm: Int16Array; role: Role; level: number; voiced: boolean }
+interface Frame { pcm: Int16Array; role: Role; level: number; voiced: boolean; strong: boolean; idx: number }
 
 /**
  * Collects mic audio and cuts it into utterances at pauses, so each Whisper request is a
@@ -56,7 +61,7 @@ interface Frame { pcm: Int16Array; role: Role; level: number; voiced: boolean }
 export class AudioChunker {
   talkMs = { me: 0, them: 0 };
   private rest = new Int16Array(0); // samples short of a full 100 ms frame
-  private pending: { pcm: Int16Array; role: Role; level: number }[] = []; // first 2 s, until calibrated
+  private pending: { pcm: Int16Array; role: Role; level: number; idx: number }[] = []; // first 2 s, until calibrated
   private calibrated = false;
   private levels: number[] = []; // recent frame levels, for the noise floor
   private preroll: Frame[] = []; // quiet frames kept in front of the next utterance
@@ -64,6 +69,7 @@ export class AudioChunker {
   private quietRun = 0; // quiet frames since the last voiced frame
   private framesSeen = 0;
   private lastRole: Role = 'unknown';
+  private frameIdx = 0; // frames received, for audio timestamps
   private sec = { sum: 0, peak: 0, voiced: 0, n: 0 };
 
   constructor(
@@ -75,6 +81,11 @@ export class AudioChunker {
     if (!this.levels.length) return 0;
     const sorted = [...this.levels].sort((a, b) => a - b);
     return sorted[Math.floor((sorted.length - 1) * FLOOR_PERCENTILE)];
+  }
+
+  /** True while an utterance is being collected (the speaker hasn't paused yet). */
+  get inSpeech() {
+    return this.speech.length > 0;
   }
 
   get threshold() {
@@ -119,18 +130,26 @@ export class AudioChunker {
       pcm.set(u.pcm, o);
       o += u.pcm.length;
     }
-    return { pcm, speaker: out[out.length - 1].speaker, voicedMs: out.reduce((n, u) => n + u.voicedMs, 0) };
+    return {
+      pcm,
+      speaker: out[out.length - 1].speaker,
+      voicedMs: out.reduce((n, u) => n + u.voicedMs, 0),
+      strongVoicedMs: out.reduce((n, u) => n + u.strongVoicedMs, 0),
+      startMs: out[0].startMs,
+      endMs: out[out.length - 1].endMs,
+    };
   }
 
   private frame(pcm: Int16Array, role: Role): Utterance[] | null {
     const level = rms(pcm);
+    const idx = this.frameIdx++;
     this.levels.push(level);
     if (this.levels.length > FLOOR_WINDOW_FRAMES) this.levels.shift();
     if (!this.calibrated) {
-      this.pending.push({ pcm, role, level });
+      this.pending.push({ pcm, role, level, idx });
       return this.pending.length >= CALIBRATION_FRAMES ? this.calibrate() : null;
     }
-    const u = this.classify(pcm, role, level);
+    const u = this.classify(pcm, role, level, idx);
     return u ? [u] : null;
   }
 
@@ -142,16 +161,16 @@ export class AudioChunker {
     this.pending = [];
     const out: Utterance[] = [];
     for (const f of held) {
-      const u = this.classify(f.pcm, f.role, f.level);
+      const u = this.classify(f.pcm, f.role, f.level, f.idx);
       if (u) out.push(u);
     }
     return out;
   }
 
-  private classify(pcm: Int16Array, role: Role, level: number): Utterance | null {
+  private classify(pcm: Int16Array, role: Role, level: number, idx: number): Utterance | null {
     const voiced = level > this.threshold;
     this.secondStats(level, voiced, role);
-    const f: Frame = { pcm, role, level, voiced };
+    const f: Frame = { pcm, role, level, voiced, strong: level > this.threshold * 2, idx };
     if (!this.speech.length) {
       if (!voiced) {
         this.preroll.push(f);
@@ -200,8 +219,16 @@ export class AudioChunker {
       pcm.set(f.pcm, o);
       o += f.pcm.length;
     }
-    this.log('level', `utterance ${ms} ms (${reason}), ${voiced.length * FRAME_MS} ms voiced, speaker ${speaker}`);
-    return { pcm, speaker, voicedMs: voiced.length * FRAME_MS };
+    const strongVoicedMs = body.filter((f) => f.strong).length * FRAME_MS;
+    this.log('level', `utterance ${ms} ms (${reason}), ${voiced.length * FRAME_MS} ms voiced (${strongVoicedMs} ms clearly), speaker ${speaker}`);
+    return {
+      pcm,
+      speaker,
+      voicedMs: voiced.length * FRAME_MS,
+      strongVoicedMs,
+      startMs: body[first].idx * FRAME_MS,
+      endMs: (body[last].idx + 1) * FRAME_MS,
+    };
   }
 
   private secondStats(level: number, voiced: boolean, role: Role) {
@@ -241,29 +268,80 @@ export function toWav(pcm: Int16Array): Buffer {
   return buf;
 }
 
-// Whisper sometimes "hears" these in near-silence. Phrases a person really says
-// ("okay", "thank you") are only treated as hallucinations in very short chunks.
+// Whisper sometimes "hears" these in near-silence or noise.
 const ALWAYS_HALLUCINATION = [/thanks? (you )?for watching/i, /subtitles? by/i, /^\W*$/];
-const SHORT_HALLUCINATION = [/^thank(s| you)[.!]?$/i, /^(you|bye|okay)[.!]?$/i];
-const SHORT_CHUNK_MS = 400;
+// Standalone sign-off words are only real if there was clear speech behind them.
+const STANDALONE_HALLUCINATION = /^(thank you|thanks|thank you very much|bye|bye-bye|goodbye|you)[.!]?$/i;
+export const MIN_CLEAR_SPEECH_MS = 600;
+/** Below this, a chunk isn't sent to Whisper at all: boosted, it just makes Whisper echo its prompt. */
+export const MIN_CLEAR_SPEECH_TO_SEND_MS = 200;
+const ECHO_MAX_WORDS = 6;
+const ECHO_TRUST_MS = 1500;
+
+const FILLER = new Set('a an the is are was it its this that to of and or in on at for with so uh um i you we'.split(' '));
+/** Content words only: filler like "is a" says nothing about whether Whisper is echoing. */
+const wordsOf = (x: string) => (x.toLowerCase().match(/[a-z0-9']+/g) ?? []).filter((w) => !FILLER.has(w));
 
 /** Returns why a transcript should be thrown away, or null to keep it. */
-export function hallucinationReason(text: string, voicedMs: number): string | null {
+export function hallucinationReason(text: string, clearSpeechMs: number, prompt = ''): string | null {
   if (!text) return 'empty transcript';
   if (ALWAYS_HALLUCINATION.some((r) => r.test(text))) return `known Whisper hallucination "${text}"`;
-  if (voicedMs < SHORT_CHUNK_MS && SHORT_HALLUCINATION.some((r) => r.test(text))) {
-    return `"${text}" from only ${voicedMs} ms of speech, likely a hallucination`;
+  if (clearSpeechMs < ECHO_TRUST_MS) {
+    // Whisper repeats its context prompt, or loops a phrase, when there's little real speech.
+    const w = wordsOf(text);
+    const known = new Set(wordsOf(prompt));
+    if (prompt && w.length > 0 && w.length <= ECHO_MAX_WORDS && w.every((x) => known.has(x))) {
+      return `"${text}" only repeats words from the Whisper context, with ${clearSpeechMs} ms of clear speech`;
+    }
+    if (/^(.{2,40}?)[\s,.]+(\1[\s,.]*)+$/i.test(text.trim())) return `"${text}" is a repeated phrase, likely a Whisper loop`;
+  }
+  if (STANDALONE_HALLUCINATION.test(text.trim()) && clearSpeechMs < MIN_CLEAR_SPEECH_MS) {
+    return `standalone "${text}" with only ${clearSpeechMs} ms of clear speech (needs ${MIN_CLEAR_SPEECH_MS})`;
   }
   return null;
 }
 
-export async function transcribe(pcm: Int16Array, voicedMs = 1000, log: MicLog = () => {}): Promise<string> {
+// ---------- gain ----------
+
+const TARGET_RMS = 3000; // comfortable speech level for Whisper
+const PEAK_LIMIT = 28000; // stay clear of clipping
+const MAX_GAIN = 12;
+
+/** Boost a quiet chunk toward normal speech level, never clipping and never turning it down. */
+export function normalizeGain(pcm: Int16Array): { pcm: Int16Array; gain: number } {
+  let sum = 0;
+  let peak = 0;
+  for (let i = 0; i < pcm.length; i++) {
+    sum += pcm[i] * pcm[i];
+    peak = Math.max(peak, Math.abs(pcm[i]));
+  }
+  const level = Math.sqrt(sum / Math.max(1, pcm.length));
+  if (!level || !peak) return { pcm, gain: 1 };
+  const gain = Math.max(1, Math.min(MAX_GAIN, TARGET_RMS / level, PEAK_LIMIT / peak));
+  if (gain === 1) return { pcm, gain };
+  const out = new Int16Array(pcm.length);
+  for (let i = 0; i < pcm.length; i++) out[i] = Math.round(pcm[i] * gain);
+  return { pcm: out, gain };
+}
+
+export interface TranscribeOptions {
+  /** Context for Whisper: meeting and the last ~200 chars of the conversation. */
+  prompt?: string;
+  clearSpeechMs?: number;
+  log?: MicLog;
+}
+
+export async function transcribe(raw: Int16Array, opts: TranscribeOptions = {}): Promise<string> {
+  const { prompt, clearSpeechMs = 1000, log = () => {} } = opts;
+  const { pcm, gain } = normalizeGain(raw);
+  log('level', `sending ${Math.round(pcm.length / 16)} ms to ${config.sttModel}, gain x${gain.toFixed(1)}`);
   const form = new FormData();
-  form.append('file', new Blob([new Uint8Array(toWav(pcm))],{ type: 'audio/wav' }), 'chunk.wav');
+  form.append('file', new Blob([new Uint8Array(toWav(pcm))], { type: 'audio/wav' }), 'chunk.wav');
   form.append('model', config.sttModel);
   form.append('language', 'en');
   form.append('response_format', 'json');
   form.append('temperature', '0');
+  if (prompt) form.append('prompt', prompt);
   const res = await fetch(`${config.sttBaseUrl}/audio/transcriptions`, {
     method: 'POST',
     headers: { authorization: `Bearer ${config.sttKey}` },
@@ -272,7 +350,7 @@ export async function transcribe(pcm: Int16Array, voicedMs = 1000, log: MicLog =
   if (!res.ok) throw new Error(`STT ${res.status}: ${(await res.text()).slice(0, 300)}`);
   const data = (await res.json()) as { text?: string };
   const text = (data.text || '').trim();
-  const why = hallucinationReason(text, voicedMs);
+  const why = hallucinationReason(text, clearSpeechMs, prompt);
   if (why) {
     log('drop', `dropped transcript: ${why}`);
     return '';

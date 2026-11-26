@@ -3,7 +3,7 @@ import cors from 'cors';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { config, hasClaude, hasStt } from './config.js';
-import { addLine, endSession, flagMoment, glance, ingestAudio, startSession } from './engine.js';
+import { addLine, botVoice, endSession, flagMoment, glance, ingestAudio, setPractice, startSession } from './engine.js';
 import { loadDb, meetings, newId, save, sessions } from './store.js';
 import type { Meeting, Speaker } from './types.js';
 
@@ -141,6 +141,22 @@ app.post('/api/sessions/:id/say', (req, res) => {
   const speaker: Speaker = ['me', 'them', '?'].includes(req.body?.speaker) ? req.body.speaker : '?';
   addLine(s, speaker, String(req.body?.text || '').slice(0, 1000));
   res.json(glance(s));
+});
+
+// Practice mode: Claude plays the client. { on: boolean, persona?: string }
+app.post('/api/sessions/:id/practice', (req, res) => {
+  const s = sessionOr404(req, res);
+  if (!s) return;
+  setPractice(s, Boolean(req.body?.on), typeof req.body?.persona === 'string' ? req.body.persona : undefined);
+  res.json({ practice: s.practice });
+});
+
+// The prep page is speaking a practice client line: { speaking: boolean }. The mic ignores it.
+app.post('/api/sessions/:id/bot-voice', (req, res) => {
+  const s = sessionOr404(req, res);
+  if (!s) return;
+  botVoice(s, Boolean(req.body?.speaking));
+  res.json({ ok: true });
 });
 
 app.post('/api/sessions/:id/flag', (req, res) => {

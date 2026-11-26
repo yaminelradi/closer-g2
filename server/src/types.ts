@@ -19,7 +19,7 @@ export interface Meeting {
 }
 
 /** Where a suggested reply came from, in priority order. */
-export type ReplySource = 'objection' | 'faq' | 'note' | 'claude' | 'fallback';
+export type ReplySource = 'objection' | 'faq' | 'note' | 'goal' | 'claude' | 'fallback';
 
 /** The one thing the lens tells the user to say back. */
 export interface Reply {
@@ -39,7 +39,13 @@ export interface CallReport {
   talkMePct: number | null;
 }
 
-export interface Line { t: number; speaker: Speaker; text: string }
+export interface Line {
+  t: number;
+  speaker: Speaker;
+  text: string;
+  /** Written by the practice-mode client, not spoken by a person. */
+  bot?: boolean;
+}
 
 export interface FollowUp {
   summary: string[];
@@ -69,4 +75,6 @@ export interface Session {
   talkMs: { me: number; them: number };
   followup?: FollowUp;
   error?: string;
+  /** Practice mode: Claude plays the client. */
+  practice?: { on: boolean; persona: string };
 }
