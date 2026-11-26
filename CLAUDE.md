@@ -17,6 +17,7 @@ Hackathon entry for Heads Up (Even Realities G2). Deadline: Nov 29 2026, 23:59 D
 - Call `createStartUpPageContainer` once, then `rebuildPageContainer` / `textContainerUpgrade`.
 - Mic: `bridge.audioControl(true, AudioInputSource.Glasses)` after the startup page exists. Audio arrives in `onEvenHubEvent` as `audioEvent.audioPcm` (16 kHz, s16le, mono, 100 ms frames) with `speakerRole` self/other/unknown. self/other map to me/them; unknown (always the case in the simulator) maps to `MIC_UNKNOWN_AS` in `server/.env` (`them` by default, `me` to test as the wearer).
 - Click events may arrive with `eventType` undefined (enum 0 omitted), treat that as click.
+- Claude 5.x models think by default and thinking counts toward `max_tokens`; a low cap returns only an empty thinking block. `askClaudeJson` takes `thinking: 'off'` (live SAY: maps per model, e.g. Haiku 5.5 `disabled`, Sonnet 5.5 `between_tools`) and `effort` (follow-up: `medium`, 16000 tokens).
 - Simulator: `evenhub-simulator http://localhost:5173`, add `--automation-port 9898` for scripted input and screenshots (`/api/screenshot/glasses`, `/api/input`).
 
 ## Commands

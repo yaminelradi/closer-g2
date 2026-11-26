@@ -69,8 +69,9 @@ ${transcript}`;
     model: config.followupModel,
     system: SYSTEM,
     user,
-    maxTokens: 1000,
-    timeoutMs: 45000,
+    maxTokens: 16000, // thinking counts toward this, so leave room
+    timeoutMs: 60000,
+    effort: 'medium',
   });
   return {
     summary: (r.summary || []).slice(0, 3),

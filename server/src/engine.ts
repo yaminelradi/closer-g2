@@ -256,8 +256,9 @@ ${line.text}`;
     model: config.liveModel,
     system: SAY_SYSTEM,
     user,
-    maxTokens: 200,
+    maxTokens: 1024, // headroom; the reply itself is ~30 tokens
     timeoutMs: 10000,
+    thinking: 'off', // a reply in ~1 s matters more than deep reasoning here
   });
   const pointIds = new Set(m.points.map((p) => p.id));
   for (const id of reply.covered_points || []) {
