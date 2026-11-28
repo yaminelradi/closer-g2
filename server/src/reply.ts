@@ -99,7 +99,8 @@ export function composeSay(answer: string, nudge: string, shortNudge = ''): stri
   // clause that fits ("Makes sense, the IC and two partners need to sign off." -> "Makes sense."),
   // never mid-phrase.
   const n = nudges.reduce((x, y) => (y.length < x.length ? y : x));
-  const pieces = a.match(/[^,;:.!?]+[,;:.!?]+/g) ?? [a];
+  // Break only at punctuation followed by a space or the end, so "$1,200" and "$1.5M" stay whole.
+  const pieces = a.match(/.+?[,;:.!?]+(?=\s|$)/g) ?? [a];
   let best = '';
   for (let i = 1; i <= pieces.length; i++) {
     const head = pieces.slice(0, i).join('').trim().replace(/[,;:]$/, '.');

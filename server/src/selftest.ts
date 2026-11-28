@@ -531,6 +531,13 @@ assert.ok(hallucinationReason('Pitch.', 300, sttHeader(demo)), 'the meeting titl
     'Makes sense. Would you commit to a $250K ticket?',
   );
   assert.equal(fitSay(long), long, 'setReply keeps it whole');
+  // Seen in the demo run: "saves about $1." and "the seed round is $1." The comma in $1,200
+  // and the point in $1.5M are not clause breaks.
+  const price = composeSay("It's $149 a month, and it saves about $1,200 in overtime.", 'Want to see a rota built live?', 'Can we book a partner meeting next week?');
+  assert.ok(!/\$1\.(\s|$)/.test(price) && !/\$1,(\s|$)/.test(price), `number cut: ${price}`);
+  assert.equal(price, "It's $149 a month. Want to see a rota built live?");
+  const seed = composeSay("Tuesday's great, and the seed round is $1.5M for 18 months of runway.", 'Who else joins that partner vote?');
+  assert.ok(!/\$1\.(\s|$)/.test(seed), `number cut: ${seed}`);
 }
 
 // A tab that starts the line after every tab already finished can't re-mute the mic
