@@ -4,12 +4,17 @@ import type { Line, Meeting } from './types.js';
 export const STT_CONTEXT_CHARS = 200;
 export const MERGE_GAP_MS = 1500;
 
+/** The meeting part of the Whisper prompt: what it parrots back over noise ("Pitch..."). */
+export function sttHeader(m: Pick<Meeting, 'title' | 'who'>): string {
+  return `Meeting: ${m.title}${m.who ? `, with ${m.who}` : ''}.`;
+}
+
 /**
  * Whisper's "prompt": the meeting plus the tail of the conversation, so names, product
  * words and the topic carry over from chunk to chunk. Only the last ~200 chars of talk.
  */
 export function buildSttPrompt(m: Pick<Meeting, 'title' | 'who'>, transcript: Line[]): string {
-  const head = `Meeting: ${m.title}${m.who ? `, with ${m.who}` : ''}.`;
+  const head = sttHeader(m);
   const talk = transcript.map((l) => l.text).join(' ');
   let tail = talk.slice(-STT_CONTEXT_CHARS);
   if (tail.length < talk.length) tail = tail.slice(tail.indexOf(' ') + 1); // start on a whole word

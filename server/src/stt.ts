@@ -8,11 +8,15 @@ const FRAME_MS = 100;
 
 // Speech detection. The threshold follows the room instead of being fixed:
 // noise floor = 10th percentile of frame levels over the last 10 s (calibrated from
-// the first 2 s), speech = louder than 3x the floor.
+// the first 2 s), speech = louder than 2x the floor (3x hid a normal voice over a
+// steady laptop-mic hum of ~170 RMS: threshold ~450 vs speech averaging 400-900).
 const CALIBRATION_FRAMES = 20; // first 2 s
 const FLOOR_WINDOW_FRAMES = 100; // 10 s
 const FLOOR_PERCENTILE = 0.1;
-const THRESHOLD_RATIO = 3;
+const THRESHOLD_RATIO = 2;
+// "Clear speech" (used to decide what's worth sending and to spot hallucinations) is 1.5x the
+// threshold = 3x the floor, so a voice that is heard also counts as clear.
+const CLEAR_RATIO = 1.5;
 const MIN_THRESHOLD = 60; // digital silence / very clean mics
 const MAX_THRESHOLD = 1500; // never demand more than normal speech level
 
@@ -29,7 +33,7 @@ export interface Utterance {
   pcm: Int16Array;
   speaker: Speaker;
   voicedMs: number;
-  /** Frames well above the threshold (2x): real speech, not a noise bump. */
+  /** Frames well above the threshold (1.5x, i.e. 3x the noise floor): real speech, not a noise bump. */
   strongVoicedMs: number;
   /** First and last voiced moment, in ms of mic audio since the call started. */
   startMs: number;
@@ -170,7 +174,7 @@ export class AudioChunker {
   private classify(pcm: Int16Array, role: Role, level: number, idx: number): Utterance | null {
     const voiced = level > this.threshold;
     this.secondStats(level, voiced, role);
-    const f: Frame = { pcm, role, level, voiced, strong: level > this.threshold * 2, idx };
+    const f: Frame = { pcm, role, level, voiced, strong: level > this.threshold * CLEAR_RATIO, idx };
     if (!this.speech.length) {
       if (!voiced) {
         this.preroll.push(f);
@@ -327,12 +331,14 @@ export function normalizeGain(pcm: Int16Array): { pcm: Int16Array; gain: number 
 export interface TranscribeOptions {
   /** Context for Whisper: meeting and the last ~200 chars of the conversation. */
   prompt?: string;
+  /** Text Whisper tends to parrot (the meeting header). Defaults to the whole prompt. */
+  echoGuard?: string;
   clearSpeechMs?: number;
   log?: MicLog;
 }
 
 export async function transcribe(raw: Int16Array, opts: TranscribeOptions = {}): Promise<string> {
-  const { prompt, clearSpeechMs = 1000, log = () => {} } = opts;
+  const { prompt, echoGuard = prompt, clearSpeechMs = 1000, log = () => {} } = opts;
   const { pcm, gain } = normalizeGain(raw);
   log('level', `sending ${Math.round(pcm.length / 16)} ms to ${config.sttModel}, gain x${gain.toFixed(1)}`);
   const form = new FormData();
@@ -350,7 +356,7 @@ export async function transcribe(raw: Int16Array, opts: TranscribeOptions = {}):
   if (!res.ok) throw new Error(`STT ${res.status}: ${(await res.text()).slice(0, 300)}`);
   const data = (await res.json()) as { text?: string };
   const text = (data.text || '').trim();
-  const why = hallucinationReason(text, clearSpeechMs, prompt);
+  const why = hallucinationReason(text, clearSpeechMs, echoGuard);
   if (why) {
     log('drop', `dropped transcript: ${why}`);
     return '';

@@ -109,13 +109,35 @@ async function openBrief(item: MeetingItem) {
 }
 
 async function startCall(meetingId: string) {
-  const g = await api.start(meetingId);
+  await joinCall(await api.start(meetingId));
+}
+
+/** Go live on a call: show it and stream the mic to it. */
+async function joinCall(g: Glance) {
+  joinedIds.add(g.id);
   lastGlance = g;
   await go({ name: 'live', sessionId: g.id, confirmEnd: false });
   const micOk = await display.startMic((pcm, role) => queueAudio(g.id, pcm, role));
   if (!micOk) showFlash(display.name === 'web-preview' ? 'No mic in preview. Type lines on the prep page.' : 'Mic unavailable');
+  else showFlash('Mic on');
   startPolling(g.id);
 }
+
+// A call started from the prep page ("Start call from here") must still get the glasses mic.
+// While the glasses aren't in a call, look for one every 2 s and join it.
+const joinedIds = new Set<string>();
+const IDLE_STATES: State['name'][] = ['pick', 'brief', 'after', 'offline', 'loading'];
+setInterval(async () => {
+  if (!display || !IDLE_STATES.includes(state.name)) return;
+  try {
+    const live = await api.live();
+    if (!live || live.status !== 'live' || joinedIds.has(live.id) || !IDLE_STATES.includes(state.name)) return;
+    console.log('[closer] joining call started elsewhere', live.id);
+    await joinCall(await api.glance(live.id));
+  } catch {
+    /* server unreachable; the screens handle that */
+  }
+}, 2000);
 
 async function endCall(sessionId: string) {
   stopPolling();

@@ -6,6 +6,7 @@ export const DEFAULT_PERSONA = 'skeptical VC from TVM Ventures';
 export const OPENING_AFTER_MS = 3000; // after the 2 s noise calibration
 export const QUIET_BEFORE_REPLY_MS = 1500; // the user has stopped talking
 export const MUTE_TAIL_MS = 500; // keep ignoring the mic this long after the voice ends
+export const LINE_SLACK_MS = 3000; // a line's mute ends by its estimated length + this, no matter what
 export const WRAP_UP_AT = 7; // the 7th client line (after ~6 exchanges) asks about next steps
 export const MAX_CLIENT_LINES = 8; // ...and the 8th closes the meeting
 
@@ -97,4 +98,85 @@ export function scriptedLine(m: Meeting, transcript: Line[], stage: Stage): stri
     'What proof do you have that this works?',
   ];
   return pool.find((q) => !asked.has(q)) ?? 'What else should I know?';
+}
+
+/**
+ * Mutes the mic while the practice client's voice plays through the speakers, so it isn't
+ * transcribed as the user and never feeds the noise floor (muted audio never reaches the
+ * chunker). Every mute has an end time, so it always ends even if the browser never
+ * reports that speech finished. Logs when the mute starts and ends.
+ */
+export class MicGate {
+  private until = 0;
+  private active = false; // a mute is in progress (its end not logged yet)
+  private since = 0; // when the current mute started
+  private ignoredMs = 0;
+  private voices = new Set<string>(); // pages currently speaking the client line
+  private deadline = 0; // hard end for the current line's mute, whatever the pages report
+
+  constructor(private log: (msg: string) => void = () => {}) {}
+
+  /** A page started speaking: mute for up to ms (the line's length plus slack). */
+  voiceStarted(now: number, id: string, ms: number) {
+    this.voices.add(id);
+    // A slow or background tab (Chrome throttles them) may start late: never past the line's deadline.
+    const capped = this.deadline ? Math.min(ms, this.deadline - now) : ms;
+    if (capped <= 0) return this.log(`client voice started after the line's deadline, ignored (${id})`);
+    this.mute(now, capped, `client voice started (${this.voices.size} speaking)`);
+  }
+
+  /**
+   * A page finished. The mic comes back (after tailMs) only once every page that started
+   * has finished: one tab ending early must not unmute while another still plays the voice.
+   * A page that never reports in can't hold the mic: the mute's end time still applies.
+   */
+  voiceFinished(now: number, id: string, tailMs: number) {
+    this.voices.delete(id);
+    if (this.voices.size === 0) this.mute(now, tailMs, 'client voice finished');
+    else this.log(`client voice finished in one page, ${this.voices.size} still speaking`);
+  }
+
+  /**
+   * A new client line: forget voices from earlier lines. The mute can never last longer than
+   * the line's expected length plus 3 s (pages pick the line up on a 1 s poll).
+   */
+  newLine(now: number, ms: number) {
+    this.voices.clear();
+    this.deadline = now + ms + LINE_SLACK_MS;
+    this.mute(now, ms, 'client line sent to the prep page to speak');
+  }
+
+  get mutedUntil() {
+    return this.until;
+  }
+
+  isMuted(now: number) {
+    return now < this.until;
+  }
+
+  /** Mute until now + ms. Replaces the current end time (a later report always wins). */
+  mute(now: number, ms: number, reason: string) {
+    if (!this.active) {
+      this.active = true;
+      this.since = now;
+      this.ignoredMs = 0;
+      this.log(`mic MUTED (${reason}), ends in ${(ms / 1000).toFixed(1)} s at the latest`);
+    } else {
+      this.log(`mic mute updated (${reason}), ends in ${(ms / 1000).toFixed(1)} s`);
+    }
+    this.until = now + ms;
+  }
+
+  /** For each mic packet: true = transcribe it, false = ignore it. */
+  admit(now: number, packetMs: number): boolean {
+    if (this.isMuted(now)) {
+      this.ignoredMs += packetMs;
+      return false;
+    }
+    if (this.active) {
+      this.log(`mic UNMUTED after ${((now - this.since) / 1000).toFixed(1)} s (ignored ${this.ignoredMs} ms of audio)`);
+      this.active = false;
+    }
+    return true;
+  }
 }

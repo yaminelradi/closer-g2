@@ -4,7 +4,7 @@
 import { looksLikeQuestion, overlap, strongHits, triggerHit } from './match.js';
 import type { Meeting, ReplySource } from './types.js';
 
-export const MAX_SAY_WORDS = 12;
+export const MAX_SAY_WORDS = 14; // ~2 lens lines, room for a fact plus a short nudge
 /** "SAY: " + this many chars fits on 2 lens lines of ~54 chars after word wrap. */
 export const MAX_SAY_CHARS = 88;
 export const FALLBACK_SAY = 'Keep going';
@@ -15,7 +15,7 @@ const DANGLING = new Set(
 );
 
 /**
- * Fit a reply on the lens: max 12 words and 88 chars, never cut mid-thought.
+ * Fit a reply on the lens: max 14 words and 88 chars, never cut mid-thought.
  * Over the limit, it keeps the longest complete sentence that fits, else ends at a
  * clause break, else at a word boundary, and drops dangling words like "to" or "the".
  */
@@ -87,11 +87,11 @@ export interface ClaudeVerdict {
 }
 
 /**
- * Keep the instant playbook reply only when Claude confirms it directly answers the
- * client's question; otherwise show Claude's reply. Fall back only if nothing is on screen.
+ * The instant playbook reply is a placeholder so the lens is never empty. Claude's reply is
+ * the closer version (answers their question, proves it, nudges toward the goal), so it
+ * replaces the instant one whenever Claude wrote one. Fall back only if nothing is on screen.
  */
 export function decideReply(shown: ReplyHit | null, v: ClaudeVerdict): 'keep' | 'replace' | 'fallback' {
-  if (shown && v.playbookAnswersIt) return 'keep';
   if (v.say) return 'replace';
   return shown ? 'keep' : 'fallback';
 }

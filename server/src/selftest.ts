@@ -2,10 +2,10 @@
 import assert from 'node:assert/strict';
 import { AudioChunker, hallucinationReason, normalizeGain, roleToSpeaker, SAMPLE_RATE, toWav } from './stt.js';
 import { overlap, strongHits, triggerHit } from './match.js';
-import { clampWords, decideReply, fitSay, goalAsk, isWrapUp, matchReply, MAX_SAY_CHARS, unsupportedNumbers } from './reply.js';
-import { buildSttPrompt, mergeText, shouldMerge, STT_CONTEXT_CHARS } from './transcript.js';
+import { clampWords, decideReply, fitSay, goalAsk, isWrapUp, matchReply, MAX_SAY_CHARS, MAX_SAY_WORDS, unsupportedNumbers } from './reply.js';
+import { buildSttPrompt, mergeText, shouldMerge, STT_CONTEXT_CHARS, sttHeader } from './transcript.js';
 import { emailMentionsUnsaid, unsaidFacts } from './followup.js';
-import { buildPracticePrompt, DEFAULT_PERSONA, practiceDue, scriptedLine, type PracticeState } from './practice.js';
+import { buildPracticePrompt, DEFAULT_PERSONA, estimatedSpeechMs, MicGate, MUTE_TAIL_MS, practiceDue, scriptedLine, type PracticeState } from './practice.js';
 import { config } from './config.js';
 import type { Line, Session } from './types.js';
 import { LENS_WIDTH, liveBodyText, themLines } from '../../glasses/src/text.js';
@@ -70,7 +70,7 @@ assert.equal(matchReply(demo, customers, { notes: false }), null);
 assert.equal(matchReply(demo, 'this sounds expensive', { notes: false })?.source, 'objection', 'objections stay instant with Claude on');
 assert.equal(matchReply(demo, 'So how do you make money?', { notes: false })?.source, 'faq', 'FAQ stays instant with Claude on');
 assert.equal(matchReply(demo, 'interesting, tell me more'), null);
-assert.equal(clampWords('one two three four five six seven eight nine ten eleven twelve thirteen,'), 'one two three four five six seven eight nine ten eleven twelve');
+assert.equal(clampWords('one two three four five six seven eight nine ten eleven twelve thirteen,', 12), 'one two three four five six seven eight nine ten eleven twelve');
 
 // ---------- bug: SAY must answer the actual question ----------
 // "glasses" triggers the hardware objection instantly, but the question is market size.
@@ -79,9 +79,10 @@ const instant = matchReply(demo, tiny, { notes: false });
 assert.equal(instant?.ref, 'o4', 'keyword objection still shows instantly');
 const marketAnswer = 'Every sales team is the market; Gong hit a $7B valuation.';
 assert.equal(decideReply(instant, { playbookAnswersIt: false, say: marketAnswer }), 'replace', 'Claude reply replaces a counter that misses the question');
-assert.equal(decideReply(instant, { playbookAnswersIt: true, say: marketAnswer }), 'keep', 'a counter that answers the question stays');
+assert.equal(decideReply(instant, { playbookAnswersIt: true, say: marketAnswer }), 'replace', "Claude's closer version replaces even a fitting counter");
 assert.equal(decideReply(instant, { playbookAnswersIt: false, say: '' }), 'keep', 'no Claude reply: keep the counter rather than blank');
 assert.equal(decideReply(null, { playbookAnswersIt: true, say: '' }), 'fallback');
+assert.equal(fitSay('Owners get 6 hours a week back. Want to see a rota built live?'), 'Owners get 6 hours a week back. Want to see a rota built live?', 'a fact plus a nudge (13 words) fits whole');
 assert.equal(decideReply(null, { playbookAnswersIt: false, say: marketAnswer }), 'replace');
 
 // ---------- bug: the user's speech got dropped ----------
@@ -161,7 +162,7 @@ for (const t of [
   'Gong reviews calls after they end, while Closer helps you in the moment with the exact words to use',
 ]) {
   const f = fitSay(t);
-  assert.ok(f.split(' ').length <= 12, `max 12 words: "${f}"`);
+  assert.ok(f.split(' ').length <= MAX_SAY_WORDS, `max ${MAX_SAY_WORDS} words: "${f}"`);
   assert.ok(f.length <= MAX_SAY_CHARS, `max ${MAX_SAY_CHARS} chars: "${f}"`);
   assert.ok(!/\b(to|the|a|and|of|with|what)$/i.test(f), `no dangling word: "${f}"`);
   assert.ok(!f.endsWith('...'), 'no ellipsis');
@@ -324,5 +325,92 @@ assert.ok(goalAsk('').length > 0);
   const t = themLines(oneLong);
   assert.ok(t.length <= 2 && t.join(' ').endsWith('saying to them'), `one long sentence keeps its end: ${JSON.stringify(t)}`);
 }
+
+// ================= practice call: mic never came back =================
+
+// The mute always ends: on "finished" (+500 ms), or by the text-length timeout if that never arrives.
+{
+  const logs: string[] = [];
+  const gate = new MicGate((m) => logs.push(m));
+  const line = 'Thanks for coming in. What does Shiftly actually do, and why would an owner switch?';
+  gate.mute(0, estimatedSpeechMs(line), 'client line sent');
+  assert.match(logs[0], /mic MUTED/);
+  assert.ok(!gate.admit(1000, 400), 'muted while the voice plays');
+  gate.mute(2000, MUTE_TAIL_MS, 'client voice finished');
+  assert.ok(!gate.admit(2400, 400), 'still muted in the 500 ms tail');
+  assert.ok(gate.admit(2600, 400), 'mic back 500 ms after the voice ends');
+  assert.match(logs[logs.length - 1], /mic UNMUTED after 2\.6 s \(ignored 800 ms/);
+
+  // The page never reports "finished" (onend lost): the mute still ends by itself.
+  const lost = new MicGate();
+  lost.mute(0, estimatedSpeechMs(line) + 1000, 'client voice started');
+  assert.ok(!lost.admit(5000, 400));
+  assert.ok(lost.admit(estimatedSpeechMs(line) + 1000, 400), 'ends at the text-length timeout');
+  assert.ok(estimatedSpeechMs(line) < 10_000, 'a 15-word line mutes for under 10 s, never 30');
+}
+
+// Two prep tabs speak the same line; one ends early (or has no audio). The mic stays muted
+// until the other finishes too: otherwise the voice gets transcribed as "me" (seen in testing).
+{
+  const gate = new MicGate();
+  gate.newLine(0, 10_000);
+  gate.voiceStarted(800, 'tabA-1', 9000);
+  gate.voiceStarted(900, 'tabB-1', 9000);
+  gate.voiceFinished(950, 'tabB-1', MUTE_TAIL_MS); // tab B: no audio, "finished" at once
+  assert.ok(!gate.admit(3000, 400), 'still muted while tab A plays the voice');
+  gate.voiceFinished(6000, 'tabA-1', MUTE_TAIL_MS);
+  assert.ok(!gate.admit(6400, 400), '500 ms tail');
+  assert.ok(gate.admit(6600, 400), 'mic back once every tab finished');
+  // A tab that starts and never finishes can't hold the mic past the line's timeout.
+  gate.newLine(10_000, 5000);
+  gate.voiceStarted(10_500, 'tabA-2', 6000);
+  assert.ok(gate.admit(16_600, 400), 'timeout still frees the mic');
+  // A throttled background tab that keeps (re)starting late can't push it past the line's deadline
+  // (seen in testing: a second Chrome tab held the mic for 42 s and the user's answer was lost).
+  gate.newLine(20_000, 8000); // deadline 20 000 + 8000 + 3000 = 31 000
+  gate.voiceStarted(21_000, 'fg', 9000);
+  gate.voiceStarted(27_000, 'bg', 9000);
+  gate.voiceStarted(30_000, 'bg2', 9000);
+  assert.ok(!gate.admit(30_900, 400), 'muted up to the deadline');
+  assert.ok(gate.admit(31_000, 400), 'never past the line deadline');
+}
+
+// Audio during the mute never reaches the noise floor, so a quiet voice afterwards is still heard.
+{
+  const gate = new MicGate();
+  const chunker = new AudioChunker('me');
+  const got: ReturnType<typeof chunker.push> = [];
+  const feed = (now: number, buf: Buffer) => { if (gate.admit(now, 100)) got.push(...chunker.push(buf, 'unknown')); };
+  let now = 0;
+  for (let i = 0; i < 30; i++) feed((now += 100), room(100)); // 3 s of room: floor ~35
+  const floorBefore = chunker.noiseFloor;
+  gate.mute(now, 8000, 'client voice');
+  const speakers = () => Buffer.from(new Int16Array(tone(100, 3000).buffer.slice(0)).buffer); // loud voice bleed
+  for (let i = 0; i < 70; i++) feed((now += 100), speakers()); // 7 s, inside the 8 s mute
+  assert.equal(chunker.noiseFloor, floorBefore, 'the client voice did not move the noise floor');
+  assert.equal(got.length, 0, 'the client voice was not transcribed as me');
+  now += 8000;
+  for (let i = 0; i < 15; i++) feed((now += 100), quietSpeech(100)); // the user answers, quietly
+  for (let i = 0; i < 10; i++) feed((now += 100), room(100));
+  assert.equal(got.length, 1, "the user's quiet answer after the voice is transcribed");
+  assert.equal(got[0].speaker, 'me');
+}
+
+// A steady laptop-mic hum (~170 RMS) must not hide a normal voice (seen live: threshold 450).
+{
+  const hum = (ms: number) => mix(noise(ms, 300), new Int16Array((SAMPLE_RATE * ms) / 1000));
+  const voice = (ms: number) => mix(noise(ms, 300), new Int16Array(tone(ms, 700).buffer.slice(0)));
+  const c = new AudioChunker('me');
+  const got: ReturnType<typeof c.push> = [];
+  for (let i = 0; i < 40; i++) got.push(...c.push(hum(100), 'unknown'));
+  for (let i = 0; i < 15; i++) got.push(...c.push(voice(100), 'unknown'));
+  for (let i = 0; i < 10; i++) got.push(...c.push(hum(100), 'unknown'));
+  assert.equal(got.length, 1, `voice ~2.5x the hum is heard (threshold ${c.threshold})`);
+  assert.ok(got[0].strongVoicedMs >= 600, `and counts as clear speech (${got[0].strongVoicedMs} ms)`);
+}
+
+// The echo guard only compares with the meeting header: words you already said can come back.
+assert.equal(hallucinationReason('Whistle', 300, sttHeader(demo)), null, 'a word from earlier in the call is not an echo');
+assert.ok(hallucinationReason('Pitch.', 300, sttHeader(demo)), 'the meeting title still is');
 
 console.log('selftest ok');

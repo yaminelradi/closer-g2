@@ -27,6 +27,8 @@ const post = <T>(path: string) => call<T>(path, { method: 'POST' });
 
 export const api = {
   meetings: () => call<MeetingItem[]>('/meetings'),
+  /** The call in progress, wherever it was started (glasses or prep page). */
+  live: () => call<{ id: string; status: string } | null>('/live'),
   brief: (id: string) => call<Brief>(`/meetings/${id}/brief`),
   start: (id: string) => post<Glance>(`/meetings/${id}/start`),
   glance: (id: string) => call<Glance>(`/sessions/${id}/glance`),

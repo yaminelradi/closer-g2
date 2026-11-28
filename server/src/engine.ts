@@ -4,9 +4,9 @@ import { overlap, strongHits } from './match.js';
 import { decideReply, FALLBACK_SAY, fitSay, goalAsk, isWrapUp, matchReply, MAX_SAY_WORDS, unsupportedNumbers, type ReplyHit } from './reply.js';
 import { AudioChunker, MIN_CLEAR_SPEECH_TO_SEND_MS, transcribe, type MicLog, type Utterance } from './stt.js';
 import { meetings, newId, save, sessions } from './store.js';
-import { buildSttPrompt, mergeText, shouldMerge, type MeChunk } from './transcript.js';
+import { buildSttPrompt, mergeText, shouldMerge, sttHeader, type MeChunk } from './transcript.js';
 import {
-  buildPracticePrompt, DEFAULT_PERSONA, estimatedSpeechMs, MUTE_TAIL_MS, practiceDue, PRACTICE_SYSTEM, scriptedLine,
+  buildPracticePrompt, DEFAULT_PERSONA, estimatedSpeechMs, MicGate, MUTE_TAIL_MS, practiceDue, PRACTICE_SYSTEM, scriptedLine,
   type Stage,
 } from './practice.js';
 import type { Line, Meeting, ReplySource, Session, Speaker } from './types.js';
@@ -24,7 +24,7 @@ interface Runtime {
   lastMe: MeChunk | null; // for joining "me" chunks split by a short pause
   lastVoicedAt: number; // wall clock of the last mic frame inside speech
   lastMeLineAt: number; // wall clock of the last "me" line
-  muteUntil: number; // ignore mic audio until then (practice client voice playing)
+  gate: MicGate; // mutes the mic while the practice client's voice plays
   practiceTimer?: ReturnType<typeof setInterval>;
   practiceBusy: boolean;
 }
@@ -47,7 +47,7 @@ function rt(id: string): Runtime {
       lastMe: null,
       lastVoicedAt: 0,
       lastMeLineAt: 0,
-      muteUntil: 0,
+      gate: new MicGate((msg) => console.log(`[mic] ${msg}`)),
       practiceBusy: false,
     };
     runtimes.set(id, r);
@@ -121,11 +121,9 @@ export function ingestAudio(s: Session, bytes: Buffer, role: 'self' | 'other' | 
     return;
   }
   const r = rt(s.id);
-  if (Date.now() < r.muteUntil) {
-    // Practice mode: the client's voice is playing through the speakers. Don't transcribe it as "me".
-    micLog('level', `ignored ${Math.round(bytes.byteLength / 32)} ms of mic audio while the practice client speaks`);
-    return;
-  }
+  // Practice mode: the client's voice is playing through the speakers. Not "me", and it must
+  // not reach the chunker, or the noise floor would learn the voice and hide the user.
+  if (!r.gate.admit(Date.now(), Math.round(bytes.byteLength / 32))) return;
   const ready = r.chunker.push(bytes, role);
   if (r.chunker.inSpeech) r.lastVoicedAt = Date.now();
   s.talkMs = { ...r.chunker.talkMs };
@@ -144,7 +142,9 @@ function enqueueTranscription(s: Session, u: Utterance) {
   r.sttChain = r.sttChain.then(async () => {
     try {
       const prompt = m ? buildSttPrompt(m, s.transcript) : undefined;
-      const text = await transcribe(u.pcm, { prompt, clearSpeechMs: u.strongVoicedMs, log: micLog });
+      // Echo check only against the meeting header: repeating your own earlier words is fine.
+      const echoGuard = m ? sttHeader(m) : undefined;
+      const text = await transcribe(u.pcm, { prompt, echoGuard, clearSpeechMs: u.strongVoicedMs, log: micLog });
       if (!text) return;
       if (shouldMerge(s.transcript, r.lastMe, u)) {
         const line = s.transcript[r.lastMe!.lineIndex];
@@ -245,7 +245,7 @@ function respondTo(m: Meeting, s: Session, lineIndex: number) {
     try {
       const out = await claudeReply(m, s, lineIndex, hit, usedNotes);
       if (seq !== r.replySeq || s.status !== 'live') return; // client spoke again or call ended
-      log(`claude: client asks "${out.clientAsks}" | playbook answers it: ${out.playbookAnswersIt}`);
+      log(`claude: client asks "${out.clientAsks}" | ${out.angle} | playbook answers it: ${out.playbookAnswersIt}`);
       const invented = unsupportedNumbers(out.say, playbookText(m, s));
       if (invented.length) {
         log(`claude reply dropped, numbers not in playbook or call: ${invented.join(', ')} | "${out.say}"`);
@@ -268,33 +268,43 @@ function respondTo(m: Meeting, s: Session, lineIndex: number) {
 interface ClaudeSayReply {
   client_asks?: string;
   playbook_answers_it?: boolean;
+  their_gain?: string;
+  proof?: string;
   say?: string;
   note_id?: string | null;
   covered_points?: string[];
   notes_brought_up?: string[];
 }
 
-const SAY_SYSTEM = `You are a live wingman for sales calls and pitches. The user wears smart glasses with a tiny screen. When the client says something, you give the user ONE short line to say back, readable at a glance. These instructions are not facts about the user's product: product facts come only from the meeting info, playbook and transcript in the message.
+const SAY_SYSTEM = `You are a top sales closer whispering into the user's ear during a live call or pitch. The user wears smart glasses with a tiny screen. When the client speaks, you give the user the exact words to say back, out loud, right now. These instructions are not facts about the user's product: product facts come only from the meeting info, playbook and transcript in the message.
 
 "me" is the user, "them" is the client, "?" is unknown (usually the client).
 
 Return ONLY a JSON object:
-{"client_asks": "...", "playbook_answers_it": true|false, "say": "...", "note_id": id or null, "covered_points": [ids], "notes_brought_up": [ids]}
+{"client_asks": "...", "playbook_answers_it": true|false, "their_gain": "...", "proof": "...", "say": "...", "note_id": id or null, "covered_points": [ids], "notes_brought_up": [ids]}
 
 client_asks: in under 10 words, what the client actually wants to know or is pushing back on in CLIENT JUST SAID. If they ask a question, it's that question (e.g. "is the market big enough").
 
-playbook_answers_it: only when a PLAYBOOK REPLY is shown. true only if that reply directly answers client_asks. A reply about a different concern in the same line is false: for "nobody wears glasses, isn't the market tiny?" the question is market size, so a counter about glasses is false. No PLAYBOOK REPLY: false.
+playbook_answers_it: only when a PLAYBOOK REPLY is shown. true only if its fact directly answers client_asks. A reply about a different concern in the same line is false: for "nobody wears glasses, isn't the market tiny?" the question is market size, so a counter about glasses is false. No PLAYBOOK REPLY: false.
 
-Rules for "say" (always write one, even when playbook_answers_it is true):
-- Answer ONLY the line under CLIENT JUST SAID. Earlier lines are context; never answer an earlier question again.
-- A natural reply in the user's voice that moves toward the meeting goal.
+their_gain: in under 8 words, what the CLIENT gets out of the answer, in their terms (time, money, risk, returns, deals), not what the product does. For "what does it do?" from an investor, the gain is why it wins (customers pay, it saves owners X), not the feature.
+
+proof: the ONE playbook or call fact that proves their_gain best, copied short. A number beats a description. Empty if none fits.
+
+How to write "say" (always write one): lead with their_gain, back it with the proof.
+- Answer the question they actually asked, in THEIR terms: what they get (time, money, risk, deals), not what the product does. Earlier lines are context; never answer an earlier question again.
+- Use one playbook fact as proof, woven in. Never recite a feature list or read the playbook back.
+- Where it fits, end with a short question or nudge toward the GOAL ("Want to see it live?", "Worth a call next week?"). Not on every reply: skip it when they asked something that needs a straight answer first.
+- Objection: acknowledge in a few words, reframe to what they care about, prove it with one fact. E.g. "Fair. Gong reviews calls after; this helps you win them live."
+- Sound like a confident person talking: plain spoken English, contractions, no jargon, no hype words, no emojis, no quotes, no lead-in like "Say:".
+- Max ${MAX_SAY_WORDS} words, at most 2 short sentences (2 lines on the lens). Count the words.
+- Example, if the playbook says owners save 6 hours a week and the goal is a demo: they ask "why would an owner switch from a spreadsheet?" -> "Owners get 6 hours a week back. Want to see a rota built live?" Not: "It builds the rota in two minutes from sales forecasts."
+
+Facts (strict):
 - Only state facts found in the pitch points, objection counters, FAQ, meeting info, or what the user ("me") said in this call. Never add anything else: no extra plans, uses of money, hiring, features, customers, numbers, timelines or promises. A short true reply beats a fuller invented one.
-- Never state the user's traction, customers, revenue, funding, team or company stage unless the playbook or the user said it. What the client claims about the user is not a fact. If asked and the playbook has no answer, say "Good question, I'll follow up on <topic>".
-- If the client asks about next steps or is wrapping up, the reply asks for the GOAL directly (e.g. GOAL "Get a follow-up call this week" -> "Can we book a follow-up call this week?"). Never offer something else instead.
-- Answer client_asks directly, with the most relevant fact from the pitch points, FAQ or objection counters. If playbook_answers_it is false, do NOT restate or reword the playbook reply: it was rejected because it misses the question. E.g. for "isn't the market tiny?" answer with a market fact, not a hardware point.
+- Never state the user's traction, customers, revenue, funding, team or company stage unless the playbook or the user said it. What the client claims about the user is not a fact. If asked and the playbook has no answer: "Good question, I'll follow up on <topic>." You may add a short nudge after it.
+- If the client asks about next steps or is wrapping up, ask for the GOAL directly (e.g. GOAL "Get a follow-up call this week" -> "Can we book a follow-up call this week?"). Never offer something else instead.
 - Pre-call notes: use one only if it truly fits what the client is talking about right now. A shared word is not enough (e.g. "first ten customers" has nothing to do with "privacy-first tools"). If you use one, work it in naturally and set note_id to its id. Otherwise note_id is null. Never use a note marked (already suggested).
-- If they asked something the playbook can't answer: "Good question, I'll follow up on <topic>".
-- ONE short sentence, ${MAX_SAY_WORDS} words max. Count the words; never write a second sentence. Plain words, no emojis, no quotes, no lead-in like "Say:".
 
 covered_points: ids of pitch points the user ("me") has clearly made anywhere in the transcript.
 notes_brought_up: ids of pre-call notes the user ("me") has clearly brought up.`;
@@ -305,7 +315,7 @@ async function claudeReply(
   lineIndex: number,
   shown: ReplyHit | null,
   usedNotes: ReadonlySet<string>,
-): Promise<{ say: string; noteId?: string; playbookAnswersIt: boolean; clientAsks: string }> {
+): Promise<{ say: string; noteId?: string; playbookAnswersIt: boolean; clientAsks: string; angle: string }> {
   const line = s.transcript[lineIndex];
   const start = Math.max(0, lineIndex - 12);
   const transcript = s.transcript
@@ -356,6 +366,7 @@ ${line.text}`;
     noteId,
     playbookAnswersIt: Boolean(shown && reply.playbook_answers_it === true),
     clientAsks: String(reply.client_asks || ''),
+    angle: `gain "${reply.their_gain || ''}", proof "${reply.proof || ''}"`,
   };
 }
 
@@ -368,11 +379,16 @@ export function setPractice(s: Session, on: boolean, persona?: string) {
   save();
 }
 
-/** The prep page reports when the client's voice starts and stops, so the mic ignores it. */
-export function botVoice(s: Session, speaking: boolean) {
+/**
+ * The prep page reports when the client's voice starts and stops. Start: mute for the line's
+ * expected length plus slack, so a missing "stopped" can't keep the mic off. Stop: 500 ms tail.
+ */
+export function botVoice(s: Session, speaking: boolean, voiceId = 'page') {
   const r = runtimes.get(s.id);
   if (!r) return;
-  r.muteUntil = speaking ? Date.now() + 30_000 : Date.now() + MUTE_TAIL_MS; // 30 s cap if "stopped" never arrives
+  const line = [...s.transcript].reverse().find((l) => l.bot)?.text || '';
+  if (speaking) r.gate.voiceStarted(Date.now(), voiceId, estimatedSpeechMs(line) + 1000);
+  else r.gate.voiceFinished(Date.now(), voiceId, MUTE_TAIL_MS);
 }
 
 function practiceTick(s: Session) {
@@ -388,7 +404,7 @@ function practiceTick(s: Session) {
     inSpeech: r.chunker.inSpeech,
     now,
     startedAt: s.startedAt,
-    muteUntil: r.muteUntil,
+    muteUntil: r.gate.mutedUntil,
     transcript: s.transcript,
     lastActivityAt: Math.max(r.lastVoicedAt, r.lastMeLineAt),
   });
@@ -418,7 +434,7 @@ async function speakAsClient(s: Session, m: Meeting, r: Runtime, stage: Stage) {
   // The user started talking again while Claude was writing: let them finish first.
   const interrupted = s.transcript.length !== before || r.chunker.inSpeech;
   if (!interrupted && s.status === 'live' && s.practice?.on) {
-    r.muteUntil = Date.now() + estimatedSpeechMs(text); // until the browser says it's speaking
+    r.gate.newLine(Date.now(), estimatedSpeechMs(text)); // until the page reports in
     log(`practice client [${stage}]`);
     addLine(s, 'them', text, { bot: true });
   }

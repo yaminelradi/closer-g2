@@ -151,11 +151,11 @@ app.post('/api/sessions/:id/practice', (req, res) => {
   res.json({ practice: s.practice });
 });
 
-// The prep page is speaking a practice client line: { speaking: boolean }. The mic ignores it.
+// A prep page is speaking a practice client line: { speaking: boolean, voiceId }. The mic ignores it.
 app.post('/api/sessions/:id/bot-voice', (req, res) => {
   const s = sessionOr404(req, res);
   if (!s) return;
-  botVoice(s, Boolean(req.body?.speaking));
+  botVoice(s, Boolean(req.body?.speaking), String(req.body?.voiceId || 'page').slice(0, 64));
   res.json({ ok: true });
 });
 

@@ -335,15 +335,37 @@ function pickVoice() {
   return voices.find((v) => /Daniel|Alex|Google US English/i.test(v.name)) || voices[0] || null;
 }
 
+const speaking = new Set(); // keep utterances referenced: Chrome drops onend for collected ones
+let voiceSeq = 0;
+const PAGE_ID = Math.random().toString(36).slice(2, 8); // tells this tab's voice apart from another tab's
+
 function speakLine(sessionId, text) {
   if (!('speechSynthesis' in window)) return;
   const u = new SpeechSynthesisUtterance(text);
   const v = pickVoice();
   if (v) u.voice = v;
   u.rate = 1.05;
-  const tell = (speaking) => api(`/sessions/${sessionId}/bot-voice`, { method: 'POST', body: { speaking } }).catch(() => {});
-  u.onstart = () => { voiceOn = true; tell(true); };
-  u.onend = u.onerror = () => { voiceOn = false; tell(false); };
+  speaking.add(u);
+  let finished = false;
+  let backup;
+  const voiceId = `${PAGE_ID}-${++voiceSeq}`;
+  const tell = (on) => api(`/sessions/${sessionId}/bot-voice`, { method: 'POST', body: { speaking: on, voiceId } }).catch(() => {});
+  const finish = () => {
+    if (finished) return;
+    finished = true;
+    clearTimeout(backup);
+    speaking.delete(u);
+    voiceOn = speaking.size > 0;
+    tell(false); // ends the mic mute (server keeps 500 ms of tail)
+  };
+  u.onstart = () => {
+    voiceOn = true;
+    tell(true);
+    // If the browser never fires onend, still give the mic back: ~400 ms a word + 1.5 s.
+    backup = setTimeout(finish, text.split(/\s+/).length * 400 + 1500);
+  };
+  u.onend = finish;
+  u.onerror = finish;
   speechSynthesis.speak(u);
 }
 
