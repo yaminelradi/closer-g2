@@ -2,9 +2,12 @@
 import assert from 'node:assert/strict';
 import { AudioChunker, hallucinationReason, normalizeGain, roleToSpeaker, SAMPLE_RATE, toWav } from './stt.js';
 import { overlap, strongHits, triggerHit } from './match.js';
-import { clampWords, decideReply, fitSay, goalAsk, isWrapUp, matchReply, MAX_SAY_CHARS, MAX_SAY_WORDS, unsupportedNumbers } from './reply.js';
+import { clampWords, composeSay, decideReply, fitSay, isWrapUp, matchReply, MAX_SAY_CHARS, MAX_SAY_WORDS, replyViolations, unsupportedNumbers } from './reply.js';
+import { aimAsk, aimsOf, nextAimIndex } from './aims.js';
+import { echoOfClient } from './transcript.js';
+import { noiseReason } from './stt.js';
 import { buildSttPrompt, mergeText, shouldMerge, STT_CONTEXT_CHARS, sttHeader } from './transcript.js';
-import { emailMentionsUnsaid, unsaidFacts } from './followup.js';
+import { emailMentionsUnsaid, emailProblems, unsaidFacts } from './followup.js';
 import { buildPracticePrompt, DEFAULT_PERSONA, estimatedSpeechMs, MicGate, MUTE_TAIL_MS, practiceDue, scriptedLine, type PracticeState } from './practice.js';
 import { config } from './config.js';
 import type { Line, Session } from './types.js';
@@ -153,7 +156,7 @@ assert.ok(hallucinationReason('Thank you.', 200), 'a 200 ms "Thank you." is a ha
 assert.ok(hallucinationReason('Thanks for watching!', 3000));
 
 // ---------- bug: SAY cut off mid-sentence ----------
-const longSay = 'Sales reps blank mid-call and lose the deal. Closer whispers what to say back, live.';
+const longSay = 'Sales reps blank mid-call and lose the deal. Closer whispers exactly what to say back to the client, live.';
 assert.equal(fitSay(longSay), 'Sales reps blank mid-call and lose the deal.', 'keep the whole sentence that fits');
 assert.equal(fitSay('Under 1 closed deal a year pays for it'), 'Under 1 closed deal a year pays for it', 'short replies untouched');
 for (const t of [
@@ -256,9 +259,9 @@ for (const q of ['So what are the next steps?', "What's next?", 'Where do we go 
   assert.ok(isWrapUp(q), `wrap-up: "${q}"`);
 }
 for (const q of ["Isn't the market tiny?", 'How do you make money?', 'Next, tell me about the team.']) assert.ok(!isWrapUp(q), `not a wrap-up: "${q}"`);
-assert.equal(goalAsk('Get a follow-up call this week'), 'Can we get a follow-up call this week?');
-assert.equal(goalAsk('Book a paid pilot.'), 'Can we book a paid pilot?');
-assert.ok(goalAsk('').length > 0);
+assert.equal(aimAsk('Get a follow-up call this week'), 'Can we get a follow-up call this week?');
+assert.equal(aimAsk('Book a paid pilot.'), 'Can we book a paid pilot?');
+assert.ok(aimAsk('').length > 0);
 
 // B7. A Claude reply with a number that isn't in the playbook or the call is made up.
 {
@@ -337,9 +340,10 @@ assert.ok(goalAsk('').length > 0);
   assert.match(logs[0], /mic MUTED/);
   assert.ok(!gate.admit(1000, 400), 'muted while the voice plays');
   gate.mute(2000, MUTE_TAIL_MS, 'client voice finished');
-  assert.ok(!gate.admit(2400, 400), 'still muted in the 500 ms tail');
-  assert.ok(gate.admit(2600, 400), 'mic back 500 ms after the voice ends');
-  assert.match(logs[logs.length - 1], /mic UNMUTED after 2\.6 s \(ignored 800 ms/);
+  assert.equal(MUTE_TAIL_MS, 1000, 'the mic stays off 1 s after the voice ends (audio arrives late)');
+  assert.ok(!gate.admit(2900, 400), 'still muted in the 1 s tail');
+  assert.ok(gate.admit(3000, 400), 'mic back 1 s after the voice ends');
+  assert.match(logs[logs.length - 1], /mic UNMUTED after 3\.0 s \(ignored 800 ms/);
 
   // The page never reports "finished" (onend lost): the mute still ends by itself.
   const lost = new MicGate();
@@ -359,8 +363,8 @@ assert.ok(goalAsk('').length > 0);
   gate.voiceFinished(950, 'tabB-1', MUTE_TAIL_MS); // tab B: no audio, "finished" at once
   assert.ok(!gate.admit(3000, 400), 'still muted while tab A plays the voice');
   gate.voiceFinished(6000, 'tabA-1', MUTE_TAIL_MS);
-  assert.ok(!gate.admit(6400, 400), '500 ms tail');
-  assert.ok(gate.admit(6600, 400), 'mic back once every tab finished');
+  assert.ok(!gate.admit(6900, 400), '1 s tail');
+  assert.ok(gate.admit(7000, 400), 'mic back once every tab finished');
   // A tab that starts and never finishes can't hold the mic past the line's timeout.
   gate.newLine(10_000, 5000);
   gate.voiceStarted(10_500, 'tabA-2', 6000);
@@ -412,5 +416,149 @@ assert.ok(goalAsk('').length > 0);
 // The echo guard only compares with the meeting header: words you already said can come back.
 assert.equal(hallucinationReason('Whistle', 300, sttHeader(demo)), null, 'a word from earlier in the call is not an echo');
 assert.ok(hallucinationReason('Pitch.', 300, sttHeader(demo)), 'the meeting title still is');
+
+// ================= third practice call =================
+
+// 1. Aims: up to 3, in order; SAY asks for the next one not achieved.
+{
+  const shiftly = {
+    goal: 'Book a partner meeting next week',
+    aims: ['Book a partner meeting next week', 'Get them to commit to a $250K ticket', 'Learn their decision process', 'A fourth aim is ignored'],
+  };
+  assert.deepEqual(aimsOf(shiftly), shiftly.aims.slice(0, 3), 'at most 3 aims');
+  assert.deepEqual(aimsOf({ goal: 'Get a follow-up call this week' }), ['Get a follow-up call this week'], 'old meetings: the goal is the aim');
+  assert.equal(nextAimIndex(shiftly.aims.slice(0, 3), []), 0);
+  assert.equal(nextAimIndex(shiftly.aims.slice(0, 3), [0]), 1, 'after the meeting is booked, go for the ticket');
+  assert.equal(nextAimIndex(shiftly.aims.slice(0, 3), [0, 1, 2]), -1);
+  assert.equal(aimAsk('Book a partner meeting next week'), 'Can we book a partner meeting next week?');
+  assert.equal(aimAsk('Get them to commit to a $250K ticket'), 'Would you commit to a $250K ticket?');
+  assert.equal(aimAsk('Learn their decision process'), 'Can you walk me through your decision process?');
+}
+
+// 2. No promises: replies with invented dates, deadlines, deliverables, discounts or numbers are rejected.
+{
+  const src = {
+    knowledge: ['Book a partner meeting next week', 'Get them to commit to a $250K ticket', '$21K MRR, growing 18% a month', '140 paying restaurants, mostly in UAE and Saudi', '$149 a month, saves about $1,200 in overtime'].join('\n'),
+    call: "client: $21K across 140 restaurants is about $150 each, right?",
+  };
+  const rejected = [
+    'Want the new versus expansion split by Friday?', // seen live
+    "Fair. I'll send you the baseline and measurement method by Friday.", // seen live
+    'Let me check and get back to you tomorrow.',
+    "I\u2019ll have it to you within 48 hours.",
+    'We can share the cohort data after the call.',
+    'Happy to give you 20% off the first year.',
+    'We can do a free pilot for a month.',
+    'We raised $2M and have 40 customers.',
+    'Most growth is new logos, about 70% of it.',
+    "We'll have the Saudi numbers ready on March 3.",
+  ];
+  for (const r of rejected) assert.ok(replyViolations(r, src).length > 0, `rejected: "${r}"`);
+  const allowed = [
+    "Don't have that split on hand, but growth is 18% a month.",
+    'Can we book a partner meeting next week?',
+    'Yes, about $150 each. Would you commit to a $250K ticket?',
+    '140 paying restaurants at $149 a month. Worth a partner meeting next week?',
+  ];
+  for (const r of allowed) assert.deepEqual(replyViolations(r, src), [], `allowed: "${r}"`);
+  // Accepting a day the client proposed is not a promise (was wrongly rejected in testing)...
+  const proposed = { ...src, call: "client: Fine, let's do a partner meeting next Tuesday. Our IC meets Mondays." };
+  assert.deepEqual(replyViolations("Tuesday works, let's lock it in. Who else should join?", proposed), []);
+  assert.deepEqual(replyViolations('Who else sits on the Monday IC?', proposed), []);
+  // ...but a deliverable is still a promise, even on a day the client named.
+  assert.ok(replyViolations("Sure, I'll send the cohort data by Tuesday.", proposed).length > 0);
+}
+
+// The follow-up email promises nothing the user didn't say (seen: "I will send you the cohort data
+// by Friday", "I will follow up shortly", when only the client had asked).
+{
+  const call = {
+    transcript: [
+      { t: 0, speaker: 'them', text: 'Can you send me the cohort data by Friday?' },
+      { t: 1, speaker: 'me', text: 'Can we book a partner meeting next week?' },
+      { t: 2, speaker: 'them', text: "Fine, let's do a partner meeting next Tuesday." },
+    ],
+  } as unknown as Session;
+  const promising = 'Hi, thanks for today. We will meet your partners next Tuesday. I will send you the cohort data by Friday. I will follow up shortly to confirm.';
+  const problems = emailProblems(demo, call, promising, []);
+  assert.ok(problems.some((p) => /i will send/.test(p)), JSON.stringify(problems));
+  assert.ok(problems.some((p) => /follow up/.test(p)), JSON.stringify(problems));
+  const honest = 'Hi, thanks for today. We agreed to meet your partners next Tuesday. You asked for the cohort data.';
+  assert.deepEqual(emailProblems(demo, call, honest, []), []);
+}
+
+// 3. Speaker echo: the client's voice transcribed as "me" is dropped; a real answer isn't.
+{
+  const t: Line[] = [
+    { t: 0, speaker: 'me', text: 'Growing 18% a month, and all 140 are paying.' },
+    { t: 1, speaker: 'them', bot: true, text: "18% a month is strong, if it's real. What's the revenue behind it, and how much of that growth is new logos versus existing customers expanding?" },
+  ];
+  assert.ok(echoOfClient('of that growth is new logos versus existing customers expanding?', t), 'seen live: dropped');
+  assert.ok(echoOfClient("What's the revenue behind it?", t), 'a short echo with 3+ words is dropped too');
+  assert.equal(echoOfClient('21,000 MRR, growing 18% a month, mostly new restaurants.', t), null, 'a real answer that reuses a few words is kept');
+  assert.equal(echoOfClient('New logos.', t), null, 'too short to tell: kept');
+  assert.equal(echoOfClient('of that growth is new logos versus existing customers expanding?', [t[0]]), null, 'no client line: nothing to echo');
+}
+
+// Noise chunks: low Whisper confidence or far too few words for the speech heard.
+{
+  const sure = { avgLogprob: -0.13, noSpeechProb: 0 }; // measured on real speech
+  assert.equal(noiseReason('Restaurant managers waste six hours a week on staff rotas.', 3300, sure), null);
+  assert.ok(noiseReason('Thank you.', 6000, sure), '2 words from 6 s of "speech" is noise');
+  assert.equal(noiseReason('Yes.', 400, sure), null, 'a short answer is fine');
+  assert.ok(noiseReason('Okay so the', 1500, { avgLogprob: -1.3, noSpeechProb: 0.2 }), 'low confidence');
+  assert.ok(noiseReason('Hmm.', 1000, { avgLogprob: -0.4, noSpeechProb: 0.8 }), 'Whisper says not speech');
+  assert.equal(noiseReason('Growing fast.', 900, null), null, 'no confidence data: judged on length only');
+}
+
+// Every SAY = answer + nudge toward the next aim; the nudge survives trimming.
+{
+  assert.equal(composeSay('Owners get 6 hours a week back', 'Want to see a rota built live'), 'Owners get 6 hours a week back. Want to see a rota built live?');
+  const long = composeSay('It is $21K total MRR across all 140 paying restaurants in UAE and Saudi today', 'Worth a partner meeting next week?');
+  assert.ok(long.endsWith('Worth a partner meeting next week?'), `nudge kept: "${long}"`);
+  assert.ok(long.split(' ').length <= MAX_SAY_WORDS && long.length <= MAX_SAY_CHARS + 2, `fits the lens: "${long}"`);
+  // Seen in testing: a long nudge squeezed the answer to "$21K is total MRR across." Now the answer
+  // stays whole and the nudge falls back to the plain aim question.
+  const squeezed = composeSay('$21K is total MRR across all 140 restaurants.', 'Want the retention breakdown in a partner meeting?', 'Can we book a partner meeting next week?');
+  assert.equal(squeezed, '$21K is total MRR across all 140 restaurants. Can we book a partner meeting next week?');
+  assert.ok(squeezed.length <= MAX_SAY_CHARS);
+  const body = liveBodyText('Is it total MRR?', squeezed).split('\n');
+  assert.ok(body.slice(body.findIndex((l) => l.startsWith('SAY:'))).every((l) => !l.endsWith('...')), 'fits 2 lens lines unclipped');
+  assert.equal(composeSay('140 paying restaurants.', ''), '140 paying restaurants.', 'no nudge: just the answer');
+  // Seen in testing: "Makes sense, the IC and two partners need." Cut at a clause instead.
+  assert.equal(
+    composeSay('Makes sense, the IC and two partners need to sign off on every new deal.', 'Would you commit to a $250K ticket at this stage?', 'Would you commit to a $250K ticket?'),
+    'Makes sense. Would you commit to a $250K ticket?',
+  );
+  assert.equal(fitSay(long), long, 'setReply keeps it whole');
+}
+
+// A tab that starts the line after every tab already finished can't re-mute the mic
+// (seen in testing: it cut the first 1.6 s of the user's answer).
+{
+  const gate = new MicGate();
+  gate.newLine(0, 12_000);
+  gate.voiceStarted(1000, 'front-1', 12_000);
+  gate.voiceFinished(9000, 'front-1', MUTE_TAIL_MS);
+  assert.ok(gate.admit(10_000, 400), 'mic back after the 1 s tail');
+  gate.voiceStarted(10_200, 'background-1', 12_000); // late tab
+  assert.ok(gate.admit(10_600, 400), 'the user answering is not muted by the late tab');
+  gate.newLine(30_000, 8000);
+  gate.voiceStarted(30_500, 'front-2', 8000);
+  assert.ok(!gate.admit(31_000, 400), 'the next line mutes as usual');
+}
+
+// Short echo fragments: the tail of the client's voice right after the mute (all seen in testing).
+{
+  const client = (text: string): Line[] => [{ t: 0, speaker: 'me', text: 'Earlier answer.' }, { t: 1, speaker: 'them', bot: true, text }];
+  const seen: [string, string][] = [
+    ['Using a spreadsheet.', 'What does Shiftly actually do, and why would a restaurant owner pay for it instead of using a spreadsheet?'],
+    ['was measured.', "How many paying locations is that, and you still haven't told me if the six hours was measured."],
+    ['Need from us to move?', 'Also, who decides on a $250K check, and what do you need from us to move?'],
+  ];
+  for (const [frag, line] of seen) assert.ok(echoOfClient(frag, client(line)), `echo dropped: "${frag}"`);
+  assert.equal(echoOfClient('Yes, it was measured.', [...client('Was it measured?'), { t: 2, speaker: 'me', text: 'Let me think.' }]), null, 'not the first thing after the client line: kept');
+  assert.equal(echoOfClient('Mostly UAE.', client('Where are your customers, UAE or Saudi?')), null, 'a word not in their line ("mostly"): a real answer, kept');
+}
 
 console.log('selftest ok');

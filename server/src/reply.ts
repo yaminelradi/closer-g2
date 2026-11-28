@@ -4,7 +4,7 @@
 import { looksLikeQuestion, overlap, strongHits, triggerHit } from './match.js';
 import type { Meeting, ReplySource } from './types.js';
 
-export const MAX_SAY_WORDS = 14; // ~2 lens lines, room for a fact plus a short nudge
+export const MAX_SAY_WORDS = 16; // 2 lens lines (the 88-char cap is the real limit): an answer plus a short nudge
 /** "SAY: " + this many chars fits on 2 lens lines of ~54 chars after word wrap. */
 export const MAX_SAY_CHARS = 88;
 export const FALLBACK_SAY = 'Keep going';
@@ -79,6 +79,37 @@ export function matchReply(m: Meeting, text: string, opts: MatchOptions = {}): R
   return null;
 }
 
+/**
+ * SAY = the answer, then a nudge toward the next aim, together within the lens limit
+ * (16 words, 88 chars). The answer stays whole: a cut answer ("$21K is total MRR across.")
+ * is worse than a plainer nudge. If both don't fit, the nudge falls back to `shortNudge`
+ * (the plain aim question), and only then is the answer trimmed at a sentence or clause.
+ */
+export function composeSay(answer: string, nudge: string, shortNudge = ''): string {
+  const clean = (x: string) => x.trim().replace(/^["']|["']$/g, '').replace(/\s+/g, ' ');
+  const asQuestion = (x: string) => (x && !/[?.!]$/.test(x) ? `${x}?` : x);
+  const a0 = clean(answer);
+  const a = a0 && !/[.!?]$/.test(a0) ? `${a0}.` : a0;
+  const nudges = [asQuestion(clean(nudge)), asQuestion(clean(shortNudge))].filter(Boolean);
+  if (!a) return nudges[0] ? fitSay(nudges[0]) : '';
+  const fits = (x: string) => x.split(' ').length <= MAX_SAY_WORDS && x.length <= MAX_SAY_CHARS;
+  for (const n of nudges) if (fits(`${a} ${n}`)) return `${a} ${n}`;
+  if (!nudges.length) return fitSay(a);
+  // Neither fits whole: keep the shortest nudge and cut the answer at the longest sentence or
+  // clause that fits ("Makes sense, the IC and two partners need to sign off." -> "Makes sense."),
+  // never mid-phrase.
+  const n = nudges.reduce((x, y) => (y.length < x.length ? y : x));
+  const pieces = a.match(/[^,;:.!?]+[,;:.!?]+/g) ?? [a];
+  let best = '';
+  for (let i = 1; i <= pieces.length; i++) {
+    const head = pieces.slice(0, i).join('').trim().replace(/[,;:]$/, '.');
+    if (fits(`${head} ${n}`)) best = head;
+  }
+  if (best) return `${best} ${n}`;
+  const short = fitSay(a, Math.max(3, MAX_SAY_WORDS - n.split(' ').length), Math.max(20, MAX_SAY_CHARS - n.length - 1));
+  return `${/[.!?]$/.test(short) ? short : short + '.'} ${n}`;
+}
+
 /** What Claude said about the client's line (see SAY_SYSTEM in engine.ts). */
 export interface ClaudeVerdict {
   /** Does the instant playbook reply directly answer what the client just asked? */
@@ -116,14 +147,6 @@ export function isWrapUp(text: string): boolean {
   return WRAP_UP.some((r) => r.test(text));
 }
 
-/** Turn the meeting goal into the ask: "Get a follow-up call this week" -> "Can we get a follow-up call this week?" */
-export function goalAsk(goal: string): string {
-  const g = goal.trim().replace(/[.!?]+$/, '');
-  if (!g) return 'What would a good next step look like for you?';
-  if (/^(can|could|would|will|shall) /i.test(g)) return `${g}?`;
-  return fitSay(`Can we ${g[0].toLowerCase()}${g.slice(1)}?`);
-}
-
 // ---------- no invented facts ----------
 
 /**
@@ -137,4 +160,54 @@ export function unsupportedNumbers(say: string, sources: string): string[] {
   return (say.match(/\$?\d[\d,.]*\s*(?:[kmb]\b|%)?/gi) || [])
     .map((n) => n.trim().replace(/[.,]$/, ''))
     .filter((n) => !known.has(norm(n)) && !known2.includes(norm(n)));
+}
+
+// ---------- no promises ----------
+
+const DAY = '(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday|tomorrow|tonight|today|the weekend|eod|eow|end of (?:the )?(?:day|week|month|quarter)|this week|next week|this month|next month)';
+const DATE_PATTERNS: RegExp[] = [
+  new RegExp(`\\b(?:by|before|until|on|this|next|early|later|over)\\s+${DAY}\\b`, 'i'),
+  /\b(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday|tomorrow|tonight)\b/i,
+  /\b(?:jan|feb|mar|apr|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\.?\s+\d{1,2}(?:st|nd|rd|th)?\b/i,
+  /\b(?:within|in)\s+(?:\d+|a|one|two|three|a few|a couple of)\s*(?:hours?|days?|weeks?|months?)\b/i,
+  /\b(?:24|48|72)\s*(?:h|hrs?|hours?)\b/i,
+];
+const PROMISE_PATTERNS: RegExp[] = [
+  /\b(?:i|we)(?:'ll|'d| will| would| can| could| shall| am going to| are going to)?\s+(?:send|share|email|forward|follow up|circle back|get back|get (?:you|that|it)|deliver|prepare|put together|draft|write up|loop you in|introduce|throw in|give you|offer|waive|refund|guarantee|promise|commit to|have (?:it|that|them) (?:to you|ready))\b/i,
+  /\b(?:happy|glad|able) to (?:send|share|email|offer|give|throw in|waive|get you)\b/i,
+  /\blet me (?:send|share|email|get back|follow up|circle back|check and)\b/i,
+  /\b(?:i|we)(?:'ll| will)\s+(?:cover|confirm|come back|be in touch|reach out|provide|update you)\b/i,
+  /\bwant me to (?:send|share|email|get|put)\b/i,
+  /\b(?:discount|\d+\s*% off|free (?:trial|month|pilot|setup|onboarding|period)|money[- ]back|refund|guarantee[ds]?)\b/i,
+];
+
+export interface ReplySources {
+  /** The knowledge base and the aims: the only source for offers and commitments. */
+  knowledge: string;
+  /** Plus the call so far: numbers and days the client named may be repeated back. */
+  call: string;
+}
+
+const norm = (x: string) => x.toLowerCase().replace(/[\u2018\u2019]/g, "'").replace(/\s+/g, ' ');
+
+/**
+ * Why a reply must not be shown: it invents a number, commits the user to a date or
+ * deadline, or promises a deliverable, discount or follow-up that isn't in the knowledge base.
+ * Empty = safe to show.
+ */
+export function replyViolations(say: string, src: ReplySources): string[] {
+  const text = norm(say);
+  const kb = norm(src.knowledge);
+  const said = `${kb}\n${norm(src.call)}`; // accepting "Tuesday" the client proposed is fine
+  const out: string[] = [];
+  const nums = unsupportedNumbers(say, `${src.knowledge}\n${src.call}`);
+  if (nums.length) out.push(`number not in the knowledge base or call: ${nums.join(', ')}`);
+  const all = (r: RegExp) => [...text.matchAll(new RegExp(r.source, 'gi'))].map((m) => m[0].trim());
+  for (const r of DATE_PATTERNS) {
+    for (const m of all(r)) if (!said.includes(m)) out.push(`commits to a date or deadline: "${m}"`);
+  }
+  for (const r of PROMISE_PATTERNS) {
+    for (const m of all(r)) if (!kb.includes(m)) out.push(`makes a promise: "${m}"`);
+  }
+  return [...new Set(out)];
 }

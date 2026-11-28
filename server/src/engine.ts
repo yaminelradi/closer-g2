@@ -1,10 +1,11 @@
 import { askClaudeJson } from './claude.js';
 import { config, hasClaude, hasStt } from './config.js';
 import { overlap, strongHits } from './match.js';
-import { decideReply, FALLBACK_SAY, fitSay, goalAsk, isWrapUp, matchReply, MAX_SAY_WORDS, unsupportedNumbers, type ReplyHit } from './reply.js';
+import { composeSay, decideReply, FALLBACK_SAY, fitSay, isWrapUp, matchReply, MAX_SAY_WORDS, replyViolations, type ReplyHit } from './reply.js';
+import { aimAsk, aimsOf, nextAim } from './aims.js';
 import { AudioChunker, MIN_CLEAR_SPEECH_TO_SEND_MS, transcribe, type MicLog, type Utterance } from './stt.js';
 import { meetings, newId, save, sessions } from './store.js';
-import { buildSttPrompt, mergeText, shouldMerge, sttHeader, type MeChunk } from './transcript.js';
+import { buildSttPrompt, echoOfClient, mergeText, shouldMerge, sttHeader, type MeChunk } from './transcript.js';
 import {
   buildPracticePrompt, DEFAULT_PERSONA, estimatedSpeechMs, MicGate, MUTE_TAIL_MS, practiceDue, PRACTICE_SYSTEM, scriptedLine,
   type Stage,
@@ -144,8 +145,12 @@ function enqueueTranscription(s: Session, u: Utterance) {
       const prompt = m ? buildSttPrompt(m, s.transcript) : undefined;
       // Echo check only against the meeting header: repeating your own earlier words is fine.
       const echoGuard = m ? sttHeader(m) : undefined;
-      const text = await transcribe(u.pcm, { prompt, echoGuard, clearSpeechMs: u.strongVoicedMs, log: micLog });
+      const text = await transcribe(u.pcm, { prompt, echoGuard, clearSpeechMs: u.strongVoicedMs, voicedMs: u.voicedMs, log: micLog });
       if (!text) return;
+      if (u.speaker === 'me') {
+        const echo = echoOfClient(text, s.transcript);
+        if (echo) return micLog('drop', `dropped "me" transcript "${text}": ${echo}`);
+      }
       if (shouldMerge(s.transcript, r.lastMe, u)) {
         const line = s.transcript[r.lastMe!.lineIndex];
         line.text = mergeText(line.text, text);
@@ -225,8 +230,8 @@ function respondTo(m: Meeting, s: Session, lineIndex: number) {
   const line = s.transcript[lineIndex];
   const usedNotes = new Set(s.replyHistory.filter((x) => x.source === 'note' && x.ref).map((x) => x.ref!));
 
-  // Next steps / wrap-up: always ask for the meeting goal, word for word. No Claude needed.
-  if (isWrapUp(line.text)) return setReply(s, lineIndex, 'goal', goalAsk(m.goal));
+  // Next steps / wrap-up: ask for the next aim not yet achieved, word for word. No Claude needed.
+  if (isWrapUp(line.text)) return setReply(s, lineIndex, 'goal', aimAsk(nextAim(m, s) ?? aimsOf(m)[0] ?? ''));
 
   // Demo mode: the keyword playbook is all we have, notes included.
   if (!hasClaude()) {
@@ -243,13 +248,22 @@ function respondTo(m: Meeting, s: Session, lineIndex: number) {
 
   void (async () => {
     try {
-      const out = await claudeReply(m, s, lineIndex, hit, usedNotes);
+      let out = await claudeReply(m, s, lineIndex, hit, usedNotes);
       if (seq !== r.replySeq || s.status !== 'live') return; // client spoke again or call ended
       log(`claude: client asks "${out.clientAsks}" | ${out.angle} | playbook answers it: ${out.playbookAnswersIt}`);
-      const invented = unsupportedNumbers(out.say, playbookText(m, s));
-      if (invented.length) {
-        log(`claude reply dropped, numbers not in playbook or call: ${invented.join(', ')} | "${out.say}"`);
-        out.say = '';
+      // No promises, dates or invented facts. One rewrite with the problem named, then drop it.
+      const sources = { knowledge: knowledgeText(m), call: callText(s) };
+      let bad = replyViolations(out.say, sources);
+      if (bad.length) {
+        log(`claude reply rejected (${bad.join('; ')}): "${out.say}"`);
+        out = await claudeReply(m, s, lineIndex, hit, usedNotes,
+          `YOUR LAST REPLY WAS REJECTED: "${out.say}" (${bad.join('; ')}). Write it again without that: answer only from the knowledge base, use an honest bridge for what it doesn't cover, and end by moving toward the next aim.`);
+        if (seq !== r.replySeq || s.status !== 'live') return;
+        bad = replyViolations(out.say, sources);
+        if (bad.length) {
+          log(`claude reply rejected again (${bad.join('; ')}): "${out.say}"`);
+          out.say = '';
+        } else log(`claude rewrite ok: "${out.say}"`);
       }
       const decision = decideReply(hit, out);
       if (decision === 'fallback') setReply(s, lineIndex, 'fallback', FALLBACK_SAY);
@@ -266,6 +280,9 @@ function respondTo(m: Meeting, s: Session, lineIndex: number) {
 }
 
 interface ClaudeSayReply {
+  answer?: string;
+  nudge?: string;
+  aims_met?: number[];
   client_asks?: string;
   playbook_answers_it?: boolean;
   their_gain?: string;
@@ -276,36 +293,41 @@ interface ClaudeSayReply {
   notes_brought_up?: string[];
 }
 
-const SAY_SYSTEM = `You are a top sales closer whispering into the user's ear during a live call or pitch. The user wears smart glasses with a tiny screen. When the client speaks, you give the user the exact words to say back, out loud, right now. These instructions are not facts about the user's product: product facts come only from the meeting info, playbook and transcript in the message.
+const SAY_SYSTEM = `You are a top sales closer whispering into the user's ear during a live call or pitch. The user wears smart glasses with a tiny screen. When the client speaks, you give the user the exact words to say back, out loud, right now. These instructions are not facts about the user's product: product facts come only from the KNOWLEDGE BASE and transcript in the message.
 
 "me" is the user, "them" is the client, "?" is unknown (usually the client).
 
 Return ONLY a JSON object:
-{"client_asks": "...", "playbook_answers_it": true|false, "their_gain": "...", "proof": "...", "say": "...", "note_id": id or null, "covered_points": [ids], "notes_brought_up": [ids]}
+{"client_asks": "...", "playbook_answers_it": true|false, "their_gain": "...", "proof": "...", "answer": "...", "nudge": "...", "note_id": id or null, "aims_met": [aim numbers], "covered_points": [ids], "notes_brought_up": [ids]}
 
 client_asks: in under 10 words, what the client actually wants to know or is pushing back on in CLIENT JUST SAID. If they ask a question, it's that question (e.g. "is the market big enough").
 
 playbook_answers_it: only when a PLAYBOOK REPLY is shown. true only if its fact directly answers client_asks. A reply about a different concern in the same line is false: for "nobody wears glasses, isn't the market tiny?" the question is market size, so a counter about glasses is false. No PLAYBOOK REPLY: false.
 
-their_gain: in under 8 words, what the CLIENT gets out of the answer, in their terms (time, money, risk, returns, deals), not what the product does. For "what does it do?" from an investor, the gain is why it wins (customers pay, it saves owners X), not the feature.
+their_gain: in under 8 words, what the CLIENT gets out of the answer, in their terms (time, money, risk, returns, deals), not what the product does.
 
-proof: the ONE playbook or call fact that proves their_gain best, copied short. A number beats a description. Empty if none fits.
+proof: the ONE knowledge-base fact that proves their_gain best, copied short. A number beats a description. Empty if none fits.
 
-How to write "say" (always write one): lead with their_gain, back it with the proof.
-- Answer the question they actually asked, in THEIR terms: what they get (time, money, risk, deals), not what the product does. Earlier lines are context; never answer an earlier question again.
-- Use one playbook fact as proof, woven in. Never recite a feature list or read the playbook back.
-- Where it fits, end with a short question or nudge toward the GOAL ("Want to see it live?", "Worth a call next week?"). Not on every reply: skip it when they asked something that needs a straight answer first.
-- Objection: acknowledge in a few words, reframe to what they care about, prove it with one fact. E.g. "Fair. Gong reviews calls after; this helps you win them live."
+The reply the user says is "answer" followed by "nudge" (shown together on the lens, max ${MAX_SAY_WORDS} words in total):
+- answer (max 8 words, one sentence): answers what they actually asked, using ONLY the knowledge base: lead with their_gain, back it with the proof. Never recite a feature list. If the knowledge base doesn't have it, an honest bridge to the closest known fact.
+- nudge (max 6 words, a question): moves toward the NEXT AIM. Ask for the meeting or the commitment, or ask the question the aim needs answered ("Worth a partner meeting next week?", "Who signs off on a check this size?"). Always write one; vary it, don't repeat the same nudge twice in a row.
+- Objection: the answer acknowledges in a word or two, reframes to what they care about and proves it with one fact; then the nudge.
 - Sound like a confident person talking: plain spoken English, contractions, no jargon, no hype words, no emojis, no quotes, no lead-in like "Say:".
-- Max ${MAX_SAY_WORDS} words, at most 2 short sentences (2 lines on the lens). Count the words.
-- Example, if the playbook says owners save 6 hours a week and the goal is a demo: they ask "why would an owner switch from a spreadsheet?" -> "Owners get 6 hours a week back. Want to see a rota built live?" Not: "It builds the rota in two minutes from sales forecasts."
+- Count the words.
+- Example, if the knowledge base says owners save 6 hours a week and the next aim is a demo: they ask "why would an owner switch from a spreadsheet?" -> answer "Owners get 6 hours a week back.", nudge "Want to see a rota built live?" Not: "It builds the rota in two minutes from sales forecasts."
+- If the client asks about next steps or is wrapping up, the nudge asks for the NEXT AIM directly. Never offer something else instead.
 
 Facts (strict):
-- Only state facts found in the pitch points, objection counters, FAQ, meeting info, or what the user ("me") said in this call. Never add anything else: no extra plans, uses of money, hiring, features, customers, numbers, timelines or promises. A short true reply beats a fuller invented one.
-- Never state the user's traction, customers, revenue, funding, team or company stage unless the playbook or the user said it. What the client claims about the user is not a fact. If asked and the playbook has no answer: "Good question, I'll follow up on <topic>." You may add a short nudge after it.
-- If the client asks about next steps or is wrapping up, ask for the GOAL directly (e.g. GOAL "Get a follow-up call this week" -> "Can we book a follow-up call this week?"). Never offer something else instead.
+- Only state facts in the KNOWLEDGE BASE (pitch points, objection counters, FAQ, pre-call notes) or what the user ("me") said in this call. Nothing else: no extra plans, uses of money, hiring, features, customers, numbers, timelines. A short true reply beats a fuller invented one.
+- Never state the user's traction, customers, revenue, funding, team or company stage unless the knowledge base or the user said it. What the client claims about the user is not a fact.
+
+No promises (strict):
+- Never commit the user to anything: no deadlines or dates ("by Friday", "tomorrow", "next week"), no deliverables ("I'll send", "I'll share", "we'll get you"), no discounts, free trials, refunds or guarantees, no follow-ups. Only the AIMS may be asked for, as a question.
+- If the answer isn't in the knowledge base, give an honest bridge and pivot to what is known: "Don't have that split on hand, but growth is 18% a month." Never "I'll follow up on that".
+
 - Pre-call notes: use one only if it truly fits what the client is talking about right now. A shared word is not enough (e.g. "first ten customers" has nothing to do with "privacy-first tools"). If you use one, work it in naturally and set note_id to its id. Otherwise note_id is null. Never use a note marked (already suggested).
 
+aims_met: numbers of the AIMS the conversation has clearly achieved so far: the client agreed or committed to it, or for an aim to learn something, the client has actually told the user. Include ones achieved earlier. Unsure: leave it out.
 covered_points: ids of pitch points the user ("me") has clearly made anywhere in the transcript.
 notes_brought_up: ids of pre-call notes the user ("me") has clearly brought up.`;
 
@@ -315,8 +337,12 @@ async function claudeReply(
   lineIndex: number,
   shown: ReplyHit | null,
   usedNotes: ReadonlySet<string>,
+  retryNote = '',
 ): Promise<{ say: string; noteId?: string; playbookAnswersIt: boolean; clientAsks: string; angle: string }> {
   const line = s.transcript[lineIndex];
+  const aims = aimsOf(m);
+  const met = s.aimsMet || [];
+  const next = nextAim(m, s);
   const start = Math.max(0, lineIndex - 12);
   const transcript = s.transcript
     .slice(start, lineIndex)
@@ -324,7 +350,12 @@ async function claudeReply(
     .join('\n');
   const user = `MEETING: ${m.title}
 WITH: ${m.who}
-GOAL: ${m.goal}
+
+WHAT THE USER WANTS FROM THIS CALL (aims, in order):
+${aims.map((a, i) => `${i + 1}. ${a}${met.includes(i) ? ' (achieved)' : ''}`).join('\n') || '(none given)'}
+NEXT AIM: ${next === null ? '(all achieved: keep the momentum, confirm the next step)' : next}
+
+KNOWLEDGE BASE (the only facts you may use)
 
 PITCH POINTS:
 ${m.points.map((p) => `${p.id}${p.must ? ' (must-say)' : ''}: ${p.text}`).join('\n') || '(none)'}
@@ -342,7 +373,7 @@ EARLIER IN THE CALL (context only):
 ${transcript || '(nothing yet)'}
 
 CLIENT JUST SAID (answer this):
-${line.text}`;
+${line.text}${retryNote ? `\n\n${retryNote}` : ''}`;
 
   const reply = await askClaudeJson<ClaudeSayReply>({
     model: config.liveModel,
@@ -360,9 +391,19 @@ ${line.text}`;
   for (const id of reply.notes_brought_up || []) {
     if (noteIds.has(id) && !s.surfacedNoteIds.includes(id)) s.surfacedNoteIds.push(id);
   }
+  // Aims that look achieved (1-based in the prompt). Once met, an aim stays met.
+  const metNow = new Set(s.aimsMet || []);
+  for (const n of reply.aims_met || []) {
+    const i = Number(n) - 1;
+    if (Number.isInteger(i) && i >= 0 && i < aims.length && !metNow.has(i)) {
+      metNow.add(i);
+      log(`aim achieved: ${aims[i]}`);
+    }
+  }
+  s.aimsMet = [...metNow].sort();
   const noteId = reply.note_id && noteIds.has(reply.note_id) && !usedNotes.has(reply.note_id) ? reply.note_id : undefined;
   return {
-    say: fitSay(String(reply.say || '').replace(/^["']|["']$/g, '')),
+    say: composeSay(reply.answer ?? reply.say ?? '', reply.nudge ?? '', next ? aimAsk(next) : ''),
     noteId,
     playbookAnswersIt: Boolean(shown && reply.playbook_answers_it === true),
     clientAsks: String(reply.client_asks || ''),
@@ -441,16 +482,20 @@ async function speakAsClient(s: Session, m: Meeting, r: Runtime, stage: Stage) {
   r.practiceBusy = false;
 }
 
-/** Everything a reply may draw facts from: the playbook and the call so far. */
-function playbookText(m: Meeting, s: Session): string {
+/** The knowledge base and the aims: the only source of facts, dates and offers for SAY. */
+function knowledgeText(m: Meeting): string {
   return [
-    m.title, m.who, m.goal,
+    m.title, m.who, ...aimsOf(m),
     ...m.points.map((p) => p.text),
     ...m.objections.map((o) => o.response),
     ...m.faq.map((f) => `${f.q} ${f.a}`),
     ...m.notes.map((n) => n.text),
-    ...s.transcript.map((l) => l.text),
   ].join('\n');
+}
+
+/** What was said in the call (numbers the client or user said may be repeated back). */
+function callText(s: Session): string {
+  return s.transcript.map((l) => l.text).join('\n');
 }
 
 // ---------- compact view for the glasses ----------

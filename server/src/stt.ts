@@ -328,24 +328,47 @@ export function normalizeGain(pcm: Int16Array): { pcm: Int16Array; gain: number 
   return { pcm: out, gain };
 }
 
+/** How sure Whisper is that a chunk was speech (duration-weighted over its segments). */
+export interface SttConfidence {
+  avgLogprob: number; // ~-0.1 clear speech, below -1 mostly guessing
+  noSpeechProb: number; // 0 speech .. 1 no speech
+}
+
+/**
+ * Why a transcribed chunk is mostly noise and should be dropped, or null to keep it:
+ * Whisper itself doubts it was speech, or it produced far too few words for the speech heard
+ * (normal talk is ~2.5 words a second).
+ */
+export function noiseReason(text: string, voicedMs: number, c: SttConfidence | null): string | null {
+  const n = text.split(/\s+/).filter((w) => /[a-z0-9]/i.test(w)).length;
+  if (voicedMs >= 2500 && n / (voicedMs / 1000) < 0.6) return `only ${n} word(s) from ${(voicedMs / 1000).toFixed(1)} s of speech (noise)`;
+  if (!c) return null;
+  if (c.noSpeechProb > 0.6) return `Whisper says probably not speech (no_speech ${c.noSpeechProb.toFixed(2)})`;
+  if (c.avgLogprob < -1) return `low confidence (avg_logprob ${c.avgLogprob.toFixed(2)})`;
+  if (c.noSpeechProb > 0.4 && c.avgLogprob < -0.6) return `doubtful speech (no_speech ${c.noSpeechProb.toFixed(2)}, avg_logprob ${c.avgLogprob.toFixed(2)})`;
+  return null;
+}
+
 export interface TranscribeOptions {
   /** Context for Whisper: meeting and the last ~200 chars of the conversation. */
   prompt?: string;
   /** Text Whisper tends to parrot (the meeting header). Defaults to the whole prompt. */
   echoGuard?: string;
   clearSpeechMs?: number;
+  /** Voiced speech in the chunk, to compare with the number of words heard. */
+  voicedMs?: number;
   log?: MicLog;
 }
 
 export async function transcribe(raw: Int16Array, opts: TranscribeOptions = {}): Promise<string> {
-  const { prompt, echoGuard = prompt, clearSpeechMs = 1000, log = () => {} } = opts;
+  const { prompt, echoGuard = prompt, clearSpeechMs = 1000, voicedMs = 0, log = () => {} } = opts;
   const { pcm, gain } = normalizeGain(raw);
   log('level', `sending ${Math.round(pcm.length / 16)} ms to ${config.sttModel}, gain x${gain.toFixed(1)}`);
   const form = new FormData();
   form.append('file', new Blob([new Uint8Array(toWav(pcm))], { type: 'audio/wav' }), 'chunk.wav');
   form.append('model', config.sttModel);
   form.append('language', 'en');
-  form.append('response_format', 'json');
+  form.append('response_format', 'verbose_json'); // per-segment confidence
   form.append('temperature', '0');
   if (prompt) form.append('prompt', prompt);
   const res = await fetch(`${config.sttBaseUrl}/audio/transcriptions`, {
@@ -354,8 +377,21 @@ export async function transcribe(raw: Int16Array, opts: TranscribeOptions = {}):
     body: form,
   });
   if (!res.ok) throw new Error(`STT ${res.status}: ${(await res.text()).slice(0, 300)}`);
-  const data = (await res.json()) as { text?: string };
+  const data = (await res.json()) as { text?: string; segments?: { start: number; end: number; avg_logprob: number; no_speech_prob: number }[] };
   const text = (data.text || '').trim();
+  const segs = data.segments || [];
+  const total = segs.reduce((a, x) => a + Math.max(0.01, x.end - x.start), 0);
+  const conf: SttConfidence | null = segs.length
+    ? {
+        avgLogprob: segs.reduce((a, x) => a + x.avg_logprob * Math.max(0.01, x.end - x.start), 0) / total,
+        noSpeechProb: segs.reduce((a, x) => a + x.no_speech_prob * Math.max(0.01, x.end - x.start), 0) / total,
+      }
+    : null;
+  const noise = text ? noiseReason(text, voicedMs, conf) : null;
+  if (noise) {
+    log('drop', `dropped transcript "${text}": ${noise}`);
+    return '';
+  }
   const why = hallucinationReason(text, clearSpeechMs, echoGuard);
   if (why) {
     log('drop', `dropped transcript: ${why}`);

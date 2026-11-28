@@ -23,6 +23,8 @@ export function loadDb() {
   }
   // A server restart can't resume a live audio stream, so close stale sessions.
   for (const s of db.sessions) if (s.status !== 'done') s.status = 'done';
+  // Meetings saved before "aims" existed had a single goal.
+  for (const m of db.meetings) if (!Array.isArray(m.aims)) m.aims = m.goal ? [m.goal] : [];
   if (db.meetings.length === 0) db.meetings.push(demoMeeting());
   saveNow();
 }

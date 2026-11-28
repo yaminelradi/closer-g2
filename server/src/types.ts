@@ -9,6 +9,9 @@ export interface Meeting {
   id: string;
   title: string;
   who: string;
+  /** What the user wants from the call, in order (1 to 3). */
+  aims: string[];
+  /** First aim, kept for older code and data. */
   goal: string;
   durationMin: number;
   points: PitchPoint[];
@@ -32,11 +35,19 @@ export interface Reply {
 }
 
 /** Everything tracked in the background, shown only after the call. */
+export interface AimResult {
+  aim: string;
+  achieved: boolean;
+  evidence: string;
+}
+
 export interface CallReport {
   pointsCovered: string[];
   pointsMissed: string[];
   objectionsHandled: string[];
   talkMePct: number | null;
+  /** Each aim and whether the call achieved it. */
+  aims?: AimResult[];
 }
 
 export interface Line {
@@ -69,6 +80,8 @@ export interface Session {
   coveredPointIds: string[]; // pitch points the user has made
   surfacedNoteIds: string[]; // pre-call notes the user has brought up
   handledObjectionIds: string[];
+  /** Indexes into the meeting's aims that look achieved so far (tracked live, judged again after). */
+  aimsMet?: number[];
   replyHistory: Reply[];
   reply: Reply | null; // null until the client speaks, or while Claude writes one
   flags: { t: number; text: string }[];

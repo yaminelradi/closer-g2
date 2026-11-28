@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { config, hasClaude, hasStt } from './config.js';
 import { addLine, botVoice, endSession, flagMoment, glance, ingestAudio, setPractice, startSession } from './engine.js';
 import { loadDb, meetings, newId, save, sessions } from './store.js';
+import { aimsOf } from './aims.js';
 import type { Meeting, Speaker } from './types.js';
 
 loadDb();
@@ -42,7 +43,14 @@ function cleanMeeting(body: Partial<Meeting>, existing?: Meeting): Meeting {
     createdAt: existing?.createdAt || Date.now(),
     title: str(body.title, 80) || 'Untitled meeting',
     who: str(body.who, 80),
-    goal: str(body.goal, 160),
+    ...(() => {
+      // Up to 3 aims; older clients send just "goal".
+      const aims = (Array.isArray(body.aims) ? body.aims : [body.goal])
+        .map((a) => str(a, 160))
+        .filter(Boolean)
+        .slice(0, 3);
+      return { aims, goal: aims[0] || '' };
+    })(),
     durationMin: Math.min(180, Math.max(1, Number(body.durationMin) || 15)),
     points: list<Meeting['points'][number]>(body.points)
       .filter((p) => p?.text)
@@ -81,6 +89,7 @@ app.get('/api/meetings/:id/brief', (req, res) => {
     title: m.title,
     who: m.who,
     goal: m.goal,
+    aims: aimsOf(m),
     durationMin: m.durationMin,
     mustSay: m.points.filter((p) => p.must).map((p) => p.text).slice(0, 3),
     notes: m.notes.length,

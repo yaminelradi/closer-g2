@@ -10,7 +10,7 @@ Meeting-prep tools help you *before* a call. The moment you actually lose deals 
 
 ## What Closer does
 
-**Before the call:** on the prep page you write your pitch points (mark the must-say ones), your counters to likely objections, answers to likely questions, and personal notes like "mention our Dubai client" or "ask about their Q1 budget". On the glasses you pick the meeting and read a 10-second brief.
+**Before the call:** on the prep page you set what you want from the call (up to 3 aims, like "Book a partner meeting next week", "Get them to commit to a $250K ticket", "Learn their decision process"), and write your pitch points (mark the must-say ones), your counters to likely objections, answers to likely questions, and personal notes like "mention our Dubai client" or "ask about their Q1 budget". On the glasses you pick the meeting and read a 10-second brief.
 
 **During the call** Closer listens through the G2 mic, and the lens shows only two things:
 
@@ -34,7 +34,7 @@ Every time the client speaks, Closer picks the reply in this order:
 
 When the client asks about next steps or wraps up, SAY asks for your meeting goal (for example "Can we get a follow-up call this week?").
 
-SAY is written the way a good closer talks: it answers what they actually asked in their terms (what they get, not what the product does), uses one fact from your playbook as proof, and where it fits ends with a short nudge toward your goal. Objections get acknowledge, reframe, one fact. Up to 14 words, two lines on the lens.
+SAY is written the way a good closer talks: it answers what they actually asked in their terms (what they get, not what the product does), using only your knowledge base (pitch points, objections, FAQ, notes) with one fact as proof, then moves the conversation toward your next aim not reached yet. It never commits you to anything: no deadlines, deliverables, discounts or follow-ups that aren't in your knowledge base. If the answer isn't there, it gives an honest bridge ("Don't have that split on hand, but growth is 18% a month") and pivots to what you do know. Objections get acknowledge, reframe, one fact. Up to 14 words, two lines on the lens.
 
 Objection counters and FAQ answers show instantly as a placeholder; Claude's closer version for the same line replaces them a moment later. SAY only uses facts from your playbook and the call; a reply with a number that appears in neither is thrown away. In demo mode (no Claude key) the playbook is matched by keywords, notes included, and anything else shows "Keep going".
 
@@ -42,9 +42,9 @@ Before the client says anything, the lens shows "Listening...".
 
 In the background Closer still tracks which pitch points you made, which notes you brought up, which objections came up, and how much of the talking you did. None of it shows up on the lens.
 
-**After the call:** the lens shows a 3-line summary. One click approves the follow-up email. The prep page has the full report: pitch points covered and missed, notes brought up and missed, objections handled, your share of the talking, flagged moments, next steps, deal notes and the email. The email only recaps what was actually said in the call; playbook facts that never came up go into next steps instead.
+**After the call:** the lens shows a 3-line summary. One click approves the follow-up email. The prep page has the full report: pitch points covered and missed, notes brought up and missed, objections handled, your share of the talking, flagged moments, next steps, deal notes and the email, plus which of your aims the call achieved, with the evidence. The email only recaps what was actually said in the call; playbook facts that never came up go into next steps instead.
 
-**Practice mode:** rehearse without a partner. Turn on "Practice mode" in the live view of the prep page and Claude plays the client (default persona: a skeptical VC from TVM Ventures). It opens about 3 s into the call, answers about 1.5 s after you stop talking, pushes back on what you said, raises objections you didn't prepare for, and after about 6 exchanges wraps up and asks about next steps. Its lines are spoken out loud by the prep page and show up on the glasses as THEM, with SAY as usual. While its voice plays, the mic is ignored so it isn't transcribed as you; the mute always ends (with a timeout from the line's length if the browser never reports the end). You can start the call from the glasses or with "Start call from here" on the prep page: the glasses join it and turn their mic on either way.
+**Practice mode:** rehearse without a partner. Turn on "Practice mode" in the live view of the prep page and Claude plays the client (default persona: a skeptical VC from TVM Ventures). It opens about 3 s into the call, answers about 1.5 s after you stop talking, pushes back on what you said, raises objections you didn't prepare for, and after about 6 exchanges wraps up and asks about next steps. Its lines are spoken out loud by the prep page and show up on the glasses as THEM, with SAY as usual. While its voice plays (and for 1 s after), the mic is ignored so it isn't transcribed as you, and any line of yours that mostly repeats the client's last words is dropped as speaker echo; the mute always ends (with a timeout from the line's length if the browser never reports the end). You can start the call from the glasses or with "Start call from here" on the prep page: the glasses join it and turn their mic on either way.
 
 ### Controls (temple touchpad or R1 ring)
 

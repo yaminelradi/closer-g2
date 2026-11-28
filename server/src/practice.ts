@@ -1,11 +1,14 @@
 // Practice mode: Claude plays the client so a call flows without anyone typing.
 // The pure parts (when to speak, which stage, the prompt) are here so the self-test can check them.
 import type { Line, Meeting } from './types.js';
+import { aimsOf } from './aims.js';
 
 export const DEFAULT_PERSONA = 'skeptical VC from TVM Ventures';
 export const OPENING_AFTER_MS = 3000; // after the 2 s noise calibration
 export const QUIET_BEFORE_REPLY_MS = 1500; // the user has stopped talking
-export const MUTE_TAIL_MS = 500; // keep ignoring the mic this long after the voice ends
+// Keep ignoring the mic this long after the voice ends: mic audio reaches the server up to ~1 s
+// late (simulator buffer + 400 ms batches + HTTP), so the voice's last words arrive after "finished".
+export const MUTE_TAIL_MS = 1000;
 export const LINE_SLACK_MS = 3000; // a line's mute ends by its estimated length + this, no matter what
 export const WRAP_UP_AT = 7; // the 7th client line (after ~6 exchanges) asks about next steps
 export const MAX_CLIENT_LINES = 8; // ...and the 8th closes the meeting
@@ -72,7 +75,7 @@ export function buildPracticePrompt(m: Meeting, persona: string, transcript: Lin
     .join('\n');
   return `YOUR CHARACTER: ${persona || DEFAULT_PERSONA}
 THE MEETING: ${m.title} (you are: ${m.who || 'the client'})
-WHAT THE USER WANTS FROM YOU (don't say it, just react realistically): ${m.goal || 'unknown'}
+WHAT THE USER WANTS FROM YOU (don't say it, just react realistically; make them earn it): ${aimsOf(m).join('; ') || 'unknown'}
 
 OBJECTIONS THE USER PREPARED FOR (use some, but mostly find others):
 ${m.objections.map((o) => `- ${o.trigger.split('|').join(' / ')}`).join('\n') || '(none)'}
@@ -113,11 +116,17 @@ export class MicGate {
   private ignoredMs = 0;
   private voices = new Set<string>(); // pages currently speaking the client line
   private deadline = 0; // hard end for the current line's mute, whatever the pages report
+  private lineDone = false; // every page that spoke the current line has finished
 
   constructor(private log: (msg: string) => void = () => {}) {}
 
   /** A page started speaking: mute for up to ms (the line's length plus slack). */
   voiceStarted(now: number, id: string, ms: number) {
+    if (this.lineDone) {
+      // Another tab (often a throttled background one) starting the same line after it already
+      // finished: muting now would cut off the user's answer.
+      return this.log(`client voice started late in another tab after the line finished, ignored (${id})`);
+    }
     this.voices.add(id);
     // A slow or background tab (Chrome throttles them) may start late: never past the line's deadline.
     const capped = this.deadline ? Math.min(ms, this.deadline - now) : ms;
@@ -132,7 +141,10 @@ export class MicGate {
    */
   voiceFinished(now: number, id: string, tailMs: number) {
     this.voices.delete(id);
-    if (this.voices.size === 0) this.mute(now, tailMs, 'client voice finished');
+    if (this.voices.size === 0) {
+      this.lineDone = true;
+      this.mute(now, tailMs, 'client voice finished');
+    }
     else this.log(`client voice finished in one page, ${this.voices.size} still speaking`);
   }
 
@@ -142,6 +154,7 @@ export class MicGate {
    */
   newLine(now: number, ms: number) {
     this.voices.clear();
+    this.lineDone = false;
     this.deadline = now + ms + LINE_SLACK_MS;
     this.mute(now, ms, 'client line sent to the prep page to speak');
   }

@@ -8,6 +8,7 @@ export function demoMeeting(): Meeting {
     title: 'Pitch: Closer to investors',
     who: 'TVM Ventures partner',
     goal: 'Get a follow-up call this week',
+    aims: ['Get a follow-up call this week'],
     durationMin: 10,
     createdAt: Date.now(),
     points: [

@@ -1,9 +1,12 @@
 import { askClaudeJson } from './claude.js';
 import { config, hasClaude } from './config.js';
 import { overlap } from './match.js';
-import type { CallReport, FollowUp, Line, Meeting, Session } from './types.js';
+import { aimsOf } from './aims.js';
+import { replyViolations } from './reply.js';
+import type { AimResult, CallReport, FollowUp, Line, Meeting, Session } from './types.js';
 
 interface ClaudeFollowUp {
+  aims?: { aim: number; achieved: boolean; evidence: string }[];
   summary: string[];
   next_steps: string[];
   email: { subject: string; body: string };
@@ -12,12 +15,14 @@ interface ClaudeFollowUp {
 
 const SYSTEM = `You write the after-call package for a sales call or pitch.
 Return ONLY a JSON object:
-{"summary": [3 short lines], "next_steps": [1-4 short actions with owner], "email": {"subject": "...", "body": "..."}, "crm": {"stage": "...", "sentiment": "positive|neutral|negative", "notes": "..."}}
+{"aims": [{"aim": number, "achieved": true|false, "evidence": "..."}], "summary": [3 short lines], "next_steps": [1-4 short actions with owner], "email": {"subject": "...", "body": "..."}, "crm": {"stage": "...", "sentiment": "positive|neutral|negative", "notes": "..."}}
 
 Rules:
+- aims: one entry per AIM. achieved = the client clearly agreed or committed to it, or (for an aim to learn something) the client actually told the user. evidence = under 15 words from the transcript showing it, or what was missing.
 - summary lines: max 8 words each, so they fit on smart glasses.
 - email: from the user to the other side. Simple English, warm, short (under 120 words), no em dashes, not salesy. Thank them, recap what matters to them, confirm next steps. Sign off with just the user's first name placeholder [Name].
 - The email may only state things that were actually said in the TRANSCRIPT, by either side. Facts listed under NEVER SAID IN THE CALL must not appear in the email in any wording, even if they would help. If one is worth sending later, put it in next_steps (e.g. "Send them: <fact>").
+- No promises in the email: never commit the user to sending, sharing, covering or following up on anything, or to a date, unless the USER said it in the transcript. A client asking for something is not the user agreeing: acknowledge it instead ("You asked for the cohort data."). Client requests go in next_steps.
 - Don't invent numbers, plans or promises anywhere.`;
 
 // ---------- what was actually said ----------
@@ -27,6 +32,19 @@ export function unsaidFacts(m: Meeting, s: Session): string[] {
   const said = s.transcript.filter((l) => l.speaker === 'me').map((l) => l.text).join(' ');
   const facts = [...m.points.map((p) => p.text), ...m.objections.map((o) => o.response), ...m.faq.map((f) => f.a)];
   return [...new Set(facts)].filter((f) => overlap(f, said) < 0.5);
+}
+
+/**
+ * What's wrong with a follow-up email: it mentions playbook facts never said in the call, or
+ * promises something (a deliverable, follow-up or date) the user never said themselves.
+ */
+export function emailProblems(m: Meeting, s: Session, body: string, unsaid = unsaidFacts(m, s)): string[] {
+  const userSaid = s.transcript.filter((l) => l.speaker === 'me').map((l) => l.text).join('\n');
+  const kb = [...aimsOf(m), ...m.points.map((p) => p.text), ...m.objections.map((o) => o.response), ...m.faq.map((f) => f.a)].join('\n');
+  const promises = replyViolations(body, { knowledge: `${kb}\n${userSaid}`, call: s.transcript.map((l) => l.text).join('\n') })
+    .filter((v) => !v.startsWith('number'))
+    .map((v) => `${v} (the user never said this)`);
+  return [...emailMentionsUnsaid(body, unsaid).map((f) => `mentions something never said in the call: ${f}`), ...promises];
 }
 
 /** Unsaid facts the email still mentions (most of the fact's keywords show up in it). */
@@ -56,7 +74,21 @@ export function buildReport(m: Meeting, s: Session): CallReport {
       .filter((o) => handled.includes(o.id))
       .map((o) => `${o.trigger.split('|')[0].trim()}: ${o.response}`),
     talkMePct: talkMePct(s),
+    // Live tracking; replaced by the after-call judgment when Claude writes the follow-up.
+    aims: aimsOf(m).map((aim, i) => ({
+      aim,
+      achieved: (s.aimsMet || []).includes(i),
+      evidence: (s.aimsMet || []).includes(i) ? 'Looked achieved during the call' : '',
+    })),
   };
+}
+
+/** Claude's after-call verdict on each aim, falling back to the live tracking. */
+function judgeAims(m: Meeting, live: AimResult[], verdicts: ClaudeFollowUp['aims']): AimResult[] {
+  return aimsOf(m).map((aim, i) => {
+    const v = (verdicts || []).find((x) => Number(x.aim) === i + 1);
+    return v ? { aim, achieved: Boolean(v.achieved), evidence: String(v.evidence || '').slice(0, 200) } : live[i];
+  });
 }
 
 export async function generateFollowUp(m: Meeting, s: Session): Promise<FollowUp> {
@@ -70,7 +102,8 @@ export async function generateFollowUp(m: Meeting, s: Session): Promise<FollowUp
   const unsaid = unsaidFacts(m, s);
   const user = `MEETING: ${m.title}
 WITH: ${m.who}
-GOAL: ${m.goal}
+AIMS (what the user wanted from the call):
+${aimsOf(m).map((a, i) => `${i + 1}. ${a}`).join('\n') || '(none given)'}
 PITCH POINTS COVERED: ${report.pointsCovered.join('; ') || 'none'}
 PITCH POINTS MISSED: ${report.pointsMissed.join('; ') || 'none'}
 OBJECTIONS HANDLED: ${report.objectionsHandled.join('; ') || 'none'}
@@ -95,11 +128,13 @@ ${transcript}`;
       effort: 'medium',
     });
   let r = await ask();
-  const leaked = emailMentionsUnsaid(r.email?.body || '', unsaid);
-  if (leaked.length) {
-    // One rewrite with the offending facts named; the email must only recap the call.
-    console.log('[closer] follow-up email mentioned things never said, rewriting:', leaked.join(' | '));
-    r = await ask(`\n\nYOUR LAST EMAIL MENTIONED THINGS NEVER SAID IN THE CALL. Remove these from the email (next_steps is fine):\n${leaked.map((f) => `- ${f}`).join('\n')}`);
+  const problems = emailProblems(m, s, r.email?.body || '', unsaid);
+  if (problems.length) {
+    // One rewrite with the problems named; the email must only recap the call and promise nothing.
+    console.log('[closer] follow-up email rewritten:', problems.join(' | '));
+    r = await ask(`\n\nYOUR LAST EMAIL HAD THESE PROBLEMS. Fix them (client requests and unsaid facts can go in next_steps):\n${problems.map((f) => `- ${f}`).join('\n')}`);
+    const still = emailProblems(m, s, r.email?.body || '', unsaid);
+    if (still.length) console.log('[closer] follow-up email still has problems after the rewrite:', still.join(' | '));
   }
   return {
     summary: (r.summary || []).slice(0, 3),
@@ -108,7 +143,7 @@ ${transcript}`;
     crm: r.crm || { stage: 'Follow-up', sentiment: 'neutral', notes: '' },
     notesCovered,
     notesMissed,
-    report,
+    report: { ...report, aims: judgeAims(m, report.aims || [], r.aims) },
     approved: false,
     generatedBy: 'claude',
   };
@@ -123,14 +158,14 @@ function demoFollowUp(m: Meeting, s: Session, notesCovered: string[], notesMisse
     summary: [
       `Covered ${covered.length} of ${m.points.length} points`,
       `${objections} objection${objections === 1 ? '' : 's'} handled`,
-      `Goal: ${m.goal}`.slice(0, 48),
+      `Aims met: ${(report.aims || []).filter((a) => a.achieved).length} of ${(report.aims || []).length}`,
     ],
     nextSteps: [`Send follow-up to ${m.who}`, ...(missed[0] ? [`Cover: ${missed[0].text}`] : [])],
     email: {
       subject: `Great speaking today: ${m.title}`,
       body: `Hi ${name},\n\nThanks for your time today. Quick recap of what we went through:\n${covered
         .map((p) => `- ${p.text}`)
-        .join('\n') || '- (points from our call)'}\n\nAs a next step: ${m.goal.toLowerCase()}. Does later this week work for you?\n\nBest,\n[Name]`,
+        .join('\n') || '- (points from our call)'}\n\nAs a next step: ${(aimsOf(m)[0] || 'a follow-up call').toLowerCase()}. Does later this week work for you?\n\nBest,\n[Name]`,
     },
     crm: { stage: 'Follow-up', sentiment: 'neutral', notes: `Flags: ${s.flags.length}. Notes missed: ${notesMissed.length}` },
     notesCovered,

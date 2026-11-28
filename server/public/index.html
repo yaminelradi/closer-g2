@@ -63,6 +63,7 @@
   .transcript .them { color: #9ecbff; }
   .toggle { display: flex; align-items: center; gap: 8px; color: var(--text); font-size: 14px; cursor: pointer; }
   .toggle input { width: auto; margin: 0; }
+  .aims { display: grid; gap: 6px; }
   .say { display: grid; grid-template-columns: 110px 1fr auto; gap: 8px; margin-top: 8px; }
   .card { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 14px 16px; margin-top: 12px; }
   .card h3 { margin: 0 0 8px; font-size: 13px; color: var(--dim); font-weight: 500; }
@@ -97,7 +98,12 @@
         <div><label>Who you're meeting</label><input id="f-who" placeholder="Ahmad, owner" /></div>
         <div><label>Minutes</label><input id="f-dur" type="number" min="1" max="180" value="15" /></div>
       </div>
-      <label>Goal of the call</label><input id="f-goal" placeholder="Book a paid pilot" />
+      <label>What do you want from this call? <em>up to 3 aims, most important first. Every reply on the lens moves toward the next one not reached yet</em></label>
+      <div class="aims">
+        <input id="f-aim1" placeholder="Book a partner meeting next week" />
+        <input id="f-aim2" placeholder="Get them to commit to a $250K ticket" />
+        <input id="f-aim3" placeholder="Learn their decision process" />
+      </div>
 
       <div class="two">
         <div>
@@ -176,6 +182,7 @@
           <div class="email" id="a-email"></div>
           <div class="actions"><button class="primary" id="copy-btn">Copy email</button><button id="approve-btn">Approve</button></div>
         </div>
+        <div class="card"><h3>What you wanted <span id="a-aims-n" class="muted"></span></h3><ul class="check" id="a-aims"></ul></div>
         <div class="two">
           <div class="card"><h3>Pitch points <span id="a-pts-n" class="muted"></span></h3><ul class="check" id="a-points"></ul></div>
           <div class="card"><h3>Pre-call notes <span id="a-notes-n" class="muted"></span></h3><ul class="check" id="a-notes"></ul></div>
@@ -224,7 +231,8 @@ const splitArrow = (l) => { const i = l.indexOf('=>'); return i < 0 ? [l, ''] : 
 
 function readForm() {
   return {
-    title: $('f-title').value, who: $('f-who').value, goal: $('f-goal').value, durationMin: Number($('f-dur').value),
+    title: $('f-title').value, who: $('f-who').value, durationMin: Number($('f-dur').value),
+    aims: [$('f-aim1').value, $('f-aim2').value, $('f-aim3').value].map((a) => a.trim()).filter(Boolean),
     points: toLines($('f-points').value).map((l) => ({ must: l.startsWith('!'), text: l.replace(/^!\s*/, '') })),
     notes: toLines($('f-notes').value).map((text) => ({ text })),
     objections: toLines($('f-obj').value).map(splitArrow).map(([trigger, response]) => ({ trigger, response })),
@@ -236,7 +244,8 @@ function fillForm(m) {
   current = m;
   $('f-title').value = m?.title || '';
   $('f-who').value = m?.who || '';
-  $('f-goal').value = m?.goal || '';
+  const aims = m?.aims?.length ? m.aims : m?.goal ? [m.goal] : [];
+  ['f-aim1', 'f-aim2', 'f-aim3'].forEach((id, i) => ($(id).value = aims[i] || ''));
   $('f-dur').value = m?.durationMin || 15;
   $('f-points').value = (m?.points || []).map((p) => (p.must ? '!' : '') + p.text).join('\n');
   $('f-notes').value = (m?.notes || []).map((n) => n.text).join('\n');
@@ -445,6 +454,9 @@ function renderSession(s) {
   const checklist = (done, missed) =>
     [...done.map((x) => `<li class="done">${esc(x)}</li>`), ...missed.map((x) => `<li>${esc(x)}</li>`)].join('') || '<li>None</li>';
   const r = f.report || { pointsCovered: [], pointsMissed: [], objectionsHandled: [], talkMePct: null }; // older calls
+  const aimsR = r.aims || [];
+  $('a-aims').innerHTML = aimsR.map((a) => `<li class="${a.achieved ? 'done' : ''}">${esc(a.aim)}${a.evidence ? `<br><span class="muted">${esc(a.evidence)}</span>` : ''}</li>`).join('') || '<li>No aims set for this meeting</li>';
+  $('a-aims-n').textContent = aimsR.length ? `· ${aimsR.filter((a) => a.achieved).length} of ${aimsR.length} achieved` : '';
   $('a-points').innerHTML = checklist(r.pointsCovered, r.pointsMissed);
   $('a-pts-n').textContent = `· ${r.pointsCovered.length} of ${r.pointsCovered.length + r.pointsMissed.length} covered`;
   $('a-notes').innerHTML = checklist(f.notesCovered, f.notesMissed);
