@@ -41,6 +41,14 @@ const BODY = { x: 0, y: 40, w: W, h: 200 };
 const FOOTER = { x: 0, y: 244, w: W, h: 44 };
 const ID = { header: 1, body: 2, footer: 3, list: 4 };
 
+const DRAW_TIMEOUT_MS = 4000;
+function withTimeout<T>(p: Promise<T>, ms: number): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const t = setTimeout(() => reject(new Error(`no answer from the glasses in ${ms} ms`)), ms);
+    p.then((v) => { clearTimeout(t); resolve(v); }, (e) => { clearTimeout(t); reject(e); });
+  });
+}
+
 // Text containers reject more than 999 bytes; we stay well under.
 const clip = (s: string, max = 600) => {
   const bytes = new TextEncoder().encode(s);
@@ -98,7 +106,36 @@ export class EvenDisplay implements Display {
     this.inputCb = cb;
   }
 
-  async show(screen: Screen) {
+  private queue: Promise<void> = Promise.resolve();
+  private latest: Screen | null = null;
+
+  /**
+   * Lens updates run one at a time (polls, flashes and screen changes overlap). A bridge
+   * call that fails or never answers must not freeze the lens: seen in the simulator, the
+   * "Writing your summary..." screen stayed up after the follow-up was ready. On failure the
+   * next draw rebuilds the whole page, and the newest screen is retried after a second.
+   */
+  show(screen: Screen): Promise<void> {
+    this.latest = screen;
+    const run = this.queue.then(() => this.draw(screen));
+    this.queue = run;
+    return run;
+  }
+
+  private async draw(screen: Screen) {
+    try {
+      await withTimeout(this.paint(screen), DRAW_TIMEOUT_MS);
+    } catch (e) {
+      console.warn('[closer] lens update failed, redrawing', e);
+      this.layout = null; // force a full rebuild next time
+      this.last = null;
+      setTimeout(() => {
+        if (this.latest === screen) void this.show(screen);
+      }, 1000);
+    }
+  }
+
+  private async paint(screen: Screen) {
     const kind = screen.list ? 'list' : 'text';
     if (!this.started || kind !== this.layout || (kind === 'list' && JSON.stringify(screen.list) !== JSON.stringify(this.last?.list))) {
       await this.rebuild(screen, kind);

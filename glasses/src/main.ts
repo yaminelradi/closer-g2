@@ -150,7 +150,10 @@ async function endCall(sessionId: string) {
   const wait = async () => {
     try {
       const g = await api.glance(sessionId);
-      if (g.status === 'done') return go({ name: 'after', g });
+      if (g.status === 'done') {
+        await go({ name: 'after', g });
+        return;
+      }
     } catch {
       /* retry */
     }
