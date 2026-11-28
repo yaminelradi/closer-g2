@@ -138,6 +138,7 @@ app.get('/api/sessions/:id/glance', (req, res) => {
 app.post('/api/sessions/:id/audio', express.raw({ type: '*/*', limit: '2mb' }), (req, res) => {
   const s = sessionOr404(req, res);
   if (!s) return;
+  if (config.micOff) return res.json({ ok: true, ignored: 'MIC_OFF' });
   const role = String(req.query.role || 'unknown');
   ingestAudio(s, req.body as Buffer, role === 'self' || role === 'other' ? role : 'unknown');
   res.json({ ok: true });
@@ -195,5 +196,5 @@ app.listen(config.port, '0.0.0.0', () => {
   console.log(`  Prep page:   http://localhost:${config.port}/`);
   console.log(`  Claude: ${hasClaude() ? 'on' : 'off (demo mode: playbook replies)'}`);
   console.log(`  Speech-to-text: ${hasStt() ? 'on' : 'off (type lines on the prep page)'}`);
-  console.log(`  Mic with unknown speaker counts as: ${config.micUnknownAs}\n`);
+  console.log(`  Mic with unknown speaker counts as: ${config.micUnknownAs}${config.micOff ? ' (MIC_OFF: all mic audio ignored)' : ''}\n`);
 });

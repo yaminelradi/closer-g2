@@ -99,6 +99,7 @@ npm run sim         # terminal 3: opens the app in the G2 simulator
 Transcription accuracy without a word list: each chunk is boosted to a normal speech level before it's sent, Whisper gets the meeting title and the last ~200 characters of the conversation as context, your sentences split by a short pause are joined back into one line, and standalone "Thank you." / "Bye." are dropped unless there was clear speech behind them.
 - `MIC_UNKNOWN_AS` (optional): who mic audio without a speaker tag belongs to. The simulator never tags speakers, so set `me` to test talking as the wearer. Default is `them`. Real G2 self/other tags are always used as they are.
 - `MIC_DEBUG` (optional): `1` logs the mic level every second, to tune speech detection. Dropped audio is always logged with the reason.
+- `MIC_OFF` (optional): `1` ignores all mic audio, for scripted demos that send every line as text.
 
 **No keys? Demo mode.** Without keys Closer still runs end to end: type lines into the live view on the prep page (as "Them" or "Me"). Replies come from your objections, FAQ and notes, and "Keep going" when nothing matches. A ready-made meeting ("Pitch: Closer to investors") is there on first start.
 

@@ -12,6 +12,8 @@ export const config = {
   micUnknownAs: parseMicUnknownAs(process.env.MIC_UNKNOWN_AS),
   // Log mic level once per second of audio (drops are always logged).
   micDebug: ['1', 'true', 'yes'].includes((process.env.MIC_DEBUG || '').trim().toLowerCase()),
+  // Ignore all mic audio: for scripted demos where every line is sent as text.
+  micOff: ['1', 'true', 'yes'].includes((process.env.MIC_OFF || '').trim().toLowerCase()),
 };
 
 function parseMicUnknownAs(v: string | undefined): 'me' | 'them' {
