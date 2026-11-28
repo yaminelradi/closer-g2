@@ -1,5 +1,6 @@
 // What the user wants from the call ("aims", up to 3) and how SAY asks for them.
 import type { Meeting, Session } from './types.js';
+import { overlap } from './match.js';
 
 export const MAX_AIMS = 3;
 
@@ -9,15 +10,23 @@ export function aimsOf(m: Pick<Meeting, 'goal'> & Partial<Pick<Meeting, 'aims'>>
   return list.map((a) => a.trim()).filter(Boolean).slice(0, MAX_AIMS);
 }
 
-/** Index of the first aim not achieved yet, or -1 when all are done (or there are none). */
-export function nextAimIndex(aims: string[], met: number[] = []): number {
-  return aims.findIndex((_, i) => !met.includes(i));
+/**
+ * Index of the first aim that is neither achieved nor declined, or -1 when none is left.
+ * A declined aim is skipped: after "too early for a ticket", SAY moves on to the next aim.
+ */
+export function nextAimIndex(aims: string[], met: number[] = [], declined: number[] = []): number {
+  return aims.findIndex((_, i) => !met.includes(i) && !declined.includes(i));
 }
 
-export function nextAim(m: Meeting, s: Pick<Session, 'aimsMet'>): string | null {
+export function nextAim(m: Meeting, s: Pick<Session, 'aimsMet' | 'aimsDeclined'>): string | null {
   const aims = aimsOf(m);
-  const i = nextAimIndex(aims, s.aimsMet);
+  const i = nextAimIndex(aims, s.aimsMet, s.aimsDeclined);
   return i < 0 ? null : aims[i];
+}
+
+/** The nudge asks for an aim the client already declined ("Would you commit to a $250K ticket?"). */
+export function asksForDeclined(nudge: string, aims: string[], declined: number[] = []): boolean {
+  return !!nudge && declined.some((i) => aims[i] && overlap(aims[i], nudge) >= 0.6);
 }
 
 /** Aims are written about the client ("their", "them"); SAY talks to them ("your", "you"). */

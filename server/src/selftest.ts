@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { AudioChunker, hallucinationReason, normalizeGain, roleToSpeaker, SAMPLE_RATE, toWav } from './stt.js';
 import { overlap, strongHits, triggerHit } from './match.js';
 import { clampWords, composeSay, decideReply, fitSay, isWrapUp, matchReply, MAX_SAY_CHARS, MAX_SAY_WORDS, replyViolations, unsupportedNumbers } from './reply.js';
-import { aimAsk, aimsOf, nextAimIndex } from './aims.js';
+import { aimAsk, aimsOf, asksForDeclined, nextAimIndex } from './aims.js';
 import { echoOfClient } from './transcript.js';
 import { noiseReason } from './stt.js';
 import { buildSttPrompt, mergeText, shouldMerge, STT_CONTEXT_CHARS, sttHeader } from './transcript.js';
@@ -559,6 +559,20 @@ assert.ok(hallucinationReason('Pitch.', 300, sttHeader(demo)), 'the meeting titl
   for (const [frag, line] of seen) assert.ok(echoOfClient(frag, client(line)), `echo dropped: "${frag}"`);
   assert.equal(echoOfClient('Yes, it was measured.', [...client('Was it measured?'), { t: 2, speaker: 'me', text: 'Let me think.' }]), null, 'not the first thing after the client line: kept');
   assert.equal(echoOfClient('Mostly UAE.', client('Where are your customers, UAE or Saudi?')), null, 'a word not in their line ("mostly"): a real answer, kept');
+}
+
+// After a refusal, SAY moves on to the next aim (seen: "Too early for a ticket" was followed by
+// "Would you commit to a $250K ticket?").
+{
+  const aims = ['Book a partner meeting next week', 'Get them to commit to a $250K ticket', 'Learn their decision process'];
+  assert.equal(nextAimIndex(aims, [0], [1]), 2, 'meeting booked, ticket declined: go for the decision process');
+  assert.equal(nextAimIndex(aims, [], [0]), 1, 'a declined first aim is skipped');
+  assert.equal(nextAimIndex(aims, [0, 2], [1]), -1, 'nothing open: no aim to push');
+  assert.equal(aimAsk(''), 'What would a good next step look like for you?', 'wrap-up with no open aim does not re-ask a declined one');
+  assert.ok(asksForDeclined('Would you commit to a $250K ticket?', aims, [1]), 'the nudge from the live test is caught');
+  assert.ok(asksForDeclined('Ready to commit on the ticket?', aims, [1]));
+  assert.ok(!asksForDeclined('Who signs off on new deals?', aims, [1]), 'moving to the decision process is fine');
+  assert.ok(!asksForDeclined('Would you commit to a $250K ticket?', aims, []), 'not declined: asking is fine');
 }
 
 console.log('selftest ok');

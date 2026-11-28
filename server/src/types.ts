@@ -82,6 +82,8 @@ export interface Session {
   handledObjectionIds: string[];
   /** Indexes into the meeting's aims that look achieved so far (tracked live, judged again after). */
   aimsMet?: number[];
+  /** Aims the client refused or put off ("too early for a ticket"): SAY stops asking and moves on. */
+  aimsDeclined?: number[];
   replyHistory: Reply[];
   reply: Reply | null; // null until the client speaks, or while Claude writes one
   flags: { t: number; text: string }[];

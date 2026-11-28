@@ -2,7 +2,7 @@ import { askClaudeJson } from './claude.js';
 import { config, hasClaude, hasStt } from './config.js';
 import { overlap, strongHits } from './match.js';
 import { composeSay, decideReply, FALLBACK_SAY, fitSay, isWrapUp, matchReply, MAX_SAY_WORDS, replyViolations, type ReplyHit } from './reply.js';
-import { aimAsk, aimsOf, nextAim } from './aims.js';
+import { aimAsk, aimsOf, asksForDeclined, nextAim } from './aims.js';
 import { AudioChunker, MIN_CLEAR_SPEECH_TO_SEND_MS, transcribe, type MicLog, type Utterance } from './stt.js';
 import { meetings, newId, save, sessions } from './store.js';
 import { buildSttPrompt, echoOfClient, mergeText, shouldMerge, sttHeader, type MeChunk } from './transcript.js';
@@ -231,7 +231,8 @@ function respondTo(m: Meeting, s: Session, lineIndex: number) {
   const usedNotes = new Set(s.replyHistory.filter((x) => x.source === 'note' && x.ref).map((x) => x.ref!));
 
   // Next steps / wrap-up: ask for the next aim not yet achieved, word for word. No Claude needed.
-  if (isWrapUp(line.text)) return setReply(s, lineIndex, 'goal', aimAsk(nextAim(m, s) ?? aimsOf(m)[0] ?? ''));
+  // Never re-ask a declined aim; with none open, aimAsk('') asks what a good next step would be.
+  if (isWrapUp(line.text)) return setReply(s, lineIndex, 'goal', aimAsk(nextAim(m, s) ?? ''));
 
   // Demo mode: the keyword playbook is all we have, notes included.
   if (!hasClaude()) {
@@ -283,6 +284,7 @@ interface ClaudeSayReply {
   answer?: string;
   nudge?: string;
   aims_met?: number[];
+  aims_declined?: number[];
   client_asks?: string;
   playbook_answers_it?: boolean;
   their_gain?: string;
@@ -298,7 +300,7 @@ const SAY_SYSTEM = `You are a top sales closer whispering into the user's ear du
 "me" is the user, "them" is the client, "?" is unknown (usually the client).
 
 Return ONLY a JSON object:
-{"client_asks": "...", "playbook_answers_it": true|false, "their_gain": "...", "proof": "...", "answer": "...", "nudge": "...", "note_id": id or null, "aims_met": [aim numbers], "covered_points": [ids], "notes_brought_up": [ids]}
+{"client_asks": "...", "playbook_answers_it": true|false, "their_gain": "...", "proof": "...", "answer": "...", "nudge": "...", "note_id": id or null, "aims_met": [aim numbers], "aims_declined": [aim numbers], "covered_points": [ids], "notes_brought_up": [ids]}
 
 client_asks: in under 10 words, what the client actually wants to know or is pushing back on in CLIENT JUST SAID. If they ask a question, it's that question (e.g. "is the market big enough").
 
@@ -316,6 +318,7 @@ The reply the user says is "answer" followed by "nudge" (shown together on the l
 - Count the words.
 - Example, if the knowledge base says owners save 6 hours a week and the next aim is a demo: they ask "why would an owner switch from a spreadsheet?" -> answer "Owners get 6 hours a week back.", nudge "Want to see a rota built live?" Not: "It builds the rota in two minutes from sales forecasts."
 - If the client asks about next steps or is wrapping up, the nudge asks for the NEXT AIM directly. Never offer something else instead.
+- If CLIENT JUST SAID refuses or puts off the NEXT AIM ("too early for a ticket", "not ready to commit", "let's not book anything yet"), don't push it: acknowledge in the answer, put it in aims_declined, and nudge toward the THEN aim instead. Never ask again for an aim marked (declined).
 
 Facts (strict):
 - Only state facts in the KNOWLEDGE BASE (pitch points, objection counters, FAQ, pre-call notes) or what the user ("me") said in this call. Nothing else: no extra plans, uses of money, hiring, features, customers, numbers, timelines. A short true reply beats a fuller invented one.
@@ -327,6 +330,7 @@ No promises (strict):
 
 - Pre-call notes: use one only if it truly fits what the client is talking about right now. A shared word is not enough (e.g. "first ten customers" has nothing to do with "privacy-first tools"). If you use one, work it in naturally and set note_id to its id. Otherwise note_id is null. Never use a note marked (already suggested).
 
+aims_declined: numbers of the AIMS the client has clearly refused or put off (including in CLIENT JUST SAID). Not achieved ones they simply haven't answered yet.
 aims_met: numbers of the AIMS the conversation has clearly achieved so far: the client agreed or committed to it, or for an aim to learn something, the client has actually told the user. Include ones achieved earlier. Unsure: leave it out.
 covered_points: ids of pitch points the user ("me") has clearly made anywhere in the transcript.
 notes_brought_up: ids of pre-call notes the user ("me") has clearly brought up.`;
@@ -342,7 +346,12 @@ async function claudeReply(
   const line = s.transcript[lineIndex];
   const aims = aimsOf(m);
   const met = s.aimsMet || [];
+  const declined = s.aimsDeclined || [];
   const next = nextAim(m, s);
+  const then = (() => {
+    const i = aims.findIndex((a, j) => a !== next && !met.includes(j) && !declined.includes(j));
+    return i < 0 ? null : aims[i];
+  })();
   const start = Math.max(0, lineIndex - 12);
   const transcript = s.transcript
     .slice(start, lineIndex)
@@ -352,8 +361,9 @@ async function claudeReply(
 WITH: ${m.who}
 
 WHAT THE USER WANTS FROM THIS CALL (aims, in order):
-${aims.map((a, i) => `${i + 1}. ${a}${met.includes(i) ? ' (achieved)' : ''}`).join('\n') || '(none given)'}
-NEXT AIM: ${next === null ? '(all achieved: keep the momentum, confirm the next step)' : next}
+${aims.map((a, i) => `${i + 1}. ${a}${met.includes(i) ? ' (achieved)' : declined.includes(i) ? ' (declined: never ask again)' : ''}`).join('\n') || '(none given)'}
+NEXT AIM: ${next === null ? '(none open: keep the momentum, confirm the agreed next step)' : next}
+THEN (if they refuse the next aim): ${then ?? '(none: confirm the agreed next step)'}
 
 KNOWLEDGE BASE (the only facts you may use)
 
@@ -401,9 +411,25 @@ ${line.text}${retryNote ? `\n\n${retryNote}` : ''}`;
     }
   }
   s.aimsMet = [...metNow].sort();
+  const declinedNow = new Set(s.aimsDeclined || []);
+  for (const n of reply.aims_declined || []) {
+    const i = Number(n) - 1;
+    if (Number.isInteger(i) && i >= 0 && i < aims.length && !metNow.has(i) && !declinedNow.has(i)) {
+      declinedNow.add(i);
+      log(`aim declined: ${aims[i]} | moving on to: ${nextAim(m, { aimsMet: s.aimsMet, aimsDeclined: [...declinedNow] }) ?? '(no aims left)'}`);
+    }
+  }
+  s.aimsDeclined = [...declinedNow].sort();
+  // Recompute after this line: if the client just refused the aim, nudge toward the next one.
+  const nextNow = nextAim(m, s);
+  let nudge = reply.nudge ?? '';
+  if (asksForDeclined(nudge, aims, s.aimsDeclined)) {
+    log(`nudge asked for a declined aim, replaced: "${nudge}"`);
+    nudge = nextNow ? aimAsk(nextNow) : '';
+  }
   const noteId = reply.note_id && noteIds.has(reply.note_id) && !usedNotes.has(reply.note_id) ? reply.note_id : undefined;
   return {
-    say: composeSay(reply.answer ?? reply.say ?? '', reply.nudge ?? '', next ? aimAsk(next) : ''),
+    say: composeSay(reply.answer ?? reply.say ?? '', nudge, nextNow ? aimAsk(nextNow) : ''),
     noteId,
     playbookAnswersIt: Boolean(shown && reply.playbook_answers_it === true),
     clientAsks: String(reply.client_asks || ''),

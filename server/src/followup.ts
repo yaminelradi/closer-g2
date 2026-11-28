@@ -78,7 +78,11 @@ export function buildReport(m: Meeting, s: Session): CallReport {
     aims: aimsOf(m).map((aim, i) => ({
       aim,
       achieved: (s.aimsMet || []).includes(i),
-      evidence: (s.aimsMet || []).includes(i) ? 'Looked achieved during the call' : '',
+      evidence: (s.aimsMet || []).includes(i)
+        ? 'Looked achieved during the call'
+        : (s.aimsDeclined || []).includes(i)
+          ? 'Declined or put off during the call'
+          : '',
     })),
   };
 }
